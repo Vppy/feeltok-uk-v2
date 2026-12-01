@@ -58,6 +58,7 @@ function createApp() {
   app.use("/api/notifications", require("./routes/notifications"));
   app.use("/api/invites", require("./routes/invites"));
   app.use("/api/chats", require("./routes/chats"));
+  app.use("/api/admin", require("./routes/admin"));
   const uploads = require("./routes/uploads");
   app.use("/api/uploads", uploads.router);
   app.use("/uploads", uploads.downloadRouter);

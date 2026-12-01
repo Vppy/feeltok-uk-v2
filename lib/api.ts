@@ -1,4 +1,4 @@
-const mockUser = { id: "u_maya", name: "Maya Chen", email: "maya@example.com", story: "I believe the best conversations happen over something warm.", roles: ["Friend", "Daughter"], emotionIndex: 74 };
+const mockUser = { id: "u_maya", name: "Maya Chen", email: "maya@example.com", story: "I believe the best conversations happen over something warm.", roles: ["Friend", "Daughter", "superadmin"], emotionIndex: 74 };
 
 const API_BASE = globalThis.__FEELTOK_API_BASE__ || "http://localhost:4000/api";
 let csrfToken;
@@ -139,6 +139,19 @@ async function getActivitiesResult(options = {}) {
   const query = new URLSearchParams(options);
   return apiRequest("/activities" + (query.toString() ? "?" + query : ""));
 }
+async function getAdminOverview(range = "30d") {
+  return apiRequest("/admin/overview?range=" + encodeURIComponent(range));
+}
+async function getAdminActivities(options = {}) {
+  const query = new URLSearchParams();
+  for (const [k, v] of Object.entries(options)) if (v !== undefined && v !== null && v !== "") query.set(k, String(v));
+  return apiRequest("/admin/activities" + (query.toString() ? "?" + query : ""));
+}
+async function getAdminUsers(options = {}) {
+  const query = new URLSearchParams();
+  for (const [k, v] of Object.entries(options)) if (v !== undefined && v !== null && v !== "") query.set(k, String(v));
+  return apiRequest("/admin/users" + (query.toString() ? "?" + query : ""));
+}
 async function sendFeeling(input) { if (globalThis.__FEELTOK_USE_API__) return apiRequest("/activities", { method: "POST", body: input }); return { data: input }; }
 async function getInvites() { if (globalThis.__FEELTOK_USE_API__) { const result = await apiRequest("/invites"); return result.data || []; } return [{ id: "i1", code: "FEEL-5N2P", status: "pending", createdAt: "2025-05-18" }]; }
 async function createInvite(input = {}) { if (globalThis.__FEELTOK_USE_API__) { const result = await apiRequest("/invites", { method: "POST", body: input }); return result.data || null; } return { id: crypto.randomUUID(), code: "FEEL-" + Math.random().toString(36).slice(2, 6).toUpperCase(), status: "pending", createdAt: new Date().toISOString() }; }
@@ -149,5 +162,5 @@ async function getUser() { if (globalThis.__FEELTOK_USE_API__) return (await get
 const API_ENDPOINTS = ["POST /api/auth/register", "POST /api/auth/login", "POST /api/auth/logout", "POST /api/auth/forgot-password", "POST /api/auth/reset-password", "GET /api/users/me", "PATCH /api/users/me", "DELETE /api/users/me", "GET /api/users/me/data-export", "GET|POST /api/activities", "GET /api/activities/:id", "POST /api/activities/:id/acknowledge", "POST /api/activities/:id/reciprocate", "GET|POST /api/invites", "GET /api/invites/:id", "GET|PATCH|POST|DELETE /api/notifications", "PATCH /api/notifications/preferences", "GET|POST /api/chats", "GET|POST /api/chats/:id/messages"];
 
 export {
-  API_ENDPOINTS, apiErrorMessage, apiRequest, assetUrl, blockUser, bulkNotifications, changePassword, clearNotifications, createInvite, deactivateAccount, deleteAccount, deleteNotification, exportData, getActivities, getActivitiesResult, getActivityStats, getActivityStatsResult, getAuthenticatedUser, getAuthenticatedUserResult, getBlockedUsers, getBlockedUsersResult, getFriends, getFriendsResult, getInvites, getNotifications, getNotificationsResult, getProfile, getProfileResult, getSecurityEvents, getSecurityEventsResult, getSessions, getSessionsResult, getUnreadCount, getUnreadCountResult, getUser, logoutAll, muteNotifications, removeFriend, restoreNotification, revokeSession, sendFeeling, unblockUser, unmuteNotifications, updateDnd, updateNotification, updateNotificationPreferences, updatePrivacy, updateProfile, updateProfileResult, uploadAsset, uploadAssetResult
+  API_ENDPOINTS, apiErrorMessage, apiRequest, assetUrl, blockUser, bulkNotifications, changePassword, clearNotifications, createInvite, deactivateAccount, deleteAccount, deleteNotification, exportData, getActivities, getActivitiesResult, getActivityStats, getActivityStatsResult, getAdminActivities, getAdminOverview, getAdminUsers, getAuthenticatedUser, getAuthenticatedUserResult, getBlockedUsers, getBlockedUsersResult, getFriends, getFriendsResult, getInvites, getNotifications, getNotificationsResult, getProfile, getProfileResult, getSecurityEvents, getSecurityEventsResult, getSessions, getSessionsResult, getUnreadCount, getUnreadCountResult, getUser, logoutAll, muteNotifications, removeFriend, restoreNotification, revokeSession, sendFeeling, unblockUser, unmuteNotifications, updateDnd, updateNotification, updateNotificationPreferences, updatePrivacy, updateProfile, updateProfileResult, uploadAsset, uploadAssetResult
 };
