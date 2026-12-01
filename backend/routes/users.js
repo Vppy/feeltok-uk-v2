@@ -9,7 +9,7 @@ const { objectId, optionalString, requireString, passwordValue, validationError,
 const { buildUserExport } = require("../services/export");
 const { comparePassword, hashPassword, revokeAllSessions, revokeSession } = require("../services/auth");
 const { recordSecurityEvent } = require("../services/security");
-const { areFriends, isBlocked, pair } = require("../services/privacy");
+const { areFriends, isBlocked, pair, profileCanBeSeen } = require("../services/privacy");
 const { imageIdFromUrl, imageUrl, assertOwnedImage, cleanupReplacedImage, deleteUserImages, withUserImageLock } = require("../services/image-storage");
 
 const router = express.Router();
@@ -317,6 +317,29 @@ router.post("/me/friend-requests", async (req, res) => {
   const { createNotification } = require("../services/notifications");
   await createNotification({ app: req.app, user: target, actor: req.auth.user, kind: "invite", entityId: friendship._id, title: "New friend request", body: req.auth.user.name + " would like to connect.", dedupeKey: `friend-request:${friendship._id}` });
   res.status(201).json({ data: { id: friendship._id, status: friendship.status } });
+});
+
+router.get("/search", async (req, res) => {
+  const search = String(req.query.query || "").trim();
+  if (search.length < 2) return res.json({ data: { users: [] } });
+  if (search.length > 80) throw validationError("Search is too long.");
+  const expression = new RegExp(search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
+  const candidates = await User.find({ _id: { $ne: req.auth.user._id, $nin: req.auth.user.blockedUsers || [] }, name: expression, blockedUsers: { $ne: req.auth.user._id }, deletedAt: null, deactivatedAt: null, $or: [{ "privacy.profileVisibility": "everyone" }, { "privacy.profileVisibility": "friends", "privacy.whoCanSendFriendRequests": "everyone" }] }).select("name story avatarUrl coverUrl favoriteEmotion status privacy blockedUsers createdAt").limit(40).lean();
+  const discoverable = [];
+  for (const user of candidates) {
+    if (isBlocked(user, req.auth.user._id)) continue;
+    const canSeeProfile = await profileCanBeSeen(req.auth.user, user);
+    if (canSeeProfile || user.privacy?.profileVisibility === "friends" && user.privacy?.whoCanSendFriendRequests === "everyone") discoverable.push({ user, canSeeProfile });
+  }
+  const relationships = discoverable.length ? await Friendship.find({ $or: [{ userA: req.auth.user._id, userB: { $in: discoverable.map(({ user }) => user._id) } }, { userB: req.auth.user._id, userA: { $in: discoverable.map(({ user }) => user._id) } }] }).lean() : [];
+  const statusFor = (userId) => {
+    const friendship = relationships.find((row) => String(row.userA) === String(userId) || String(row.userB) === String(userId));
+    if (!friendship) return "none";
+    if (friendship.status === "accepted") return "friends";
+    if (friendship.status === "pending") return String(friendship.requestedBy) === String(req.auth.user._id) ? "pending-sent" : "pending-received";
+    return "none";
+  };
+  res.json({ data: { users: discoverable.slice(0, 20).map(({ user, canSeeProfile }) => ({ ...(canSeeProfile ? safeProfile(user) : { id: user._id, name: user.name, story: "", avatarUrl: null, coverUrl: null }), connectionStatus: statusFor(user._id) })) } });
 });
 
 router.get("/:id", async (req, res) => {

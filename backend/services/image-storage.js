@@ -88,6 +88,15 @@ async function findImage(id) {
   return getBucket().find({ _id: new mongoose.Types.ObjectId(id) }).next();
 }
 
+async function assertOwnedAttachment({ url, userId, purpose }) {
+  const match = typeof url === "string" && url.match(/^\/uploads\/attachments\/([a-f\d]{24})$/i);
+  if (!match) throw imageError("IMAGE_INVALID", "Choose a valid uploaded image.");
+  const file = await findImage(match[1]);
+  if (!file) throw imageError("IMAGE_NOT_FOUND", "The uploaded image is no longer available.");
+  if (String(file.metadata?.ownerId) !== String(userId) || file.metadata?.purpose !== purpose) throw imageError("IMAGE_FORBIDDEN", "That image is not available for this action.", 403);
+  return { kind: "image", url: "/uploads/attachments/" + String(file._id) };
+}
+
 async function assertOwnedImage({ id, userId, purpose }) {
   fieldFor(purpose);
   const file = await findImage(id);
@@ -161,6 +170,17 @@ async function storeUserImage({ userId, purpose, file }) {
   return { id, url: imageUrl(id), name: String(id), size: processed.buffer.length, contentType: processed.contentType, width: processed.width, height: processed.height };
 }
 
+async function storeAttachmentImage({ userId, purpose, file }) {
+  if (!["activity", "message"].includes(purpose)) throw imageError("IMAGE_PURPOSE_INVALID", "Image purpose is invalid.");
+  const processed = await processImageBuffer(file.buffer, file.mimetype);
+  const bucket = getBucket();
+  const id = new mongoose.Types.ObjectId();
+  const filename = String(userId) + "-" + purpose + "-" + id + "." + processed.format;
+  const stream = bucket.openUploadStreamWithId(id, filename, { contentType: processed.contentType, metadata: { ownerId: String(userId), purpose, originalName: String(file.originalname || "image").slice(0, 120), width: processed.width, height: processed.height, uploadedAt: new Date() } });
+  await new Promise((resolve, reject) => { stream.once("finish", resolve); stream.once("error", reject); stream.end(processed.buffer); });
+  return { id, url: "/uploads/attachments/" + String(id), name: String(id), size: processed.buffer.length, contentType: processed.contentType, width: processed.width, height: processed.height };
+}
+
 async function deleteUserImages(userId) {
   const bucket = getBucket();
   const files = await bucket.find({ "metadata.ownerId": String(userId) }).toArray();
@@ -190,9 +210,11 @@ module.exports = {
   imageIdFromUrl,
   imageUrl,
   findImage,
+  assertOwnedAttachment,
   assertOwnedImage,
   processImageBuffer,
   storeUserImage,
+  storeAttachmentImage,
   deleteUserImages,
   cleanupReplacedImage,
   withUserImageLock,

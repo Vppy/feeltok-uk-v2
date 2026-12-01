@@ -7,6 +7,8 @@ const Chat = require("../models/Chat");
 const Message = require("../models/Message");
 const Friendship = require("../models/Friendship");
 const { createNotification } = require("./services/notifications");
+const { requireString } = require("./middleware/validation");
+const { assertOwnedAttachment } = require("./services/image-storage");
 const EMOTION_KEYS = { love: "Love", gratitude: "Gratitude", apology: "Apology", appreciation: "Appreciation", mindfulness: "Mindfulness", thanks: "Thank You" };
 
 function tokenFromSocket(socket) {
@@ -35,6 +37,10 @@ function isMember(chat, userId) {
   return chat?.participants?.some((participant) => String(participant) === String(userId));
 }
 
+function messagePayload(message) {
+  return { id: message._id, chat: message.chat, clientId: message.clientId, sender: message.sender, body: message.deletedAt ? "This message was deleted." : message.body, emotion: message.emotion, attachment: message.deletedAt ? null : message.attachment, replyTo: message.replyTo, forwardedFrom: message.forwardedFrom, editedAt: message.editedAt, deletedAt: message.deletedAt, reactions: message.reactions || [], deliveredAt: message.deliveredAt, readBy: message.readBy, createdAt: message.createdAt };
+}
+
 function attachSocket(io, app) {
   io.feeltokApp = app;
   io.use(authenticateSocket);
@@ -50,22 +56,40 @@ function attachSocket(io, app) {
         callback({ ok: true });
       } catch { callback({ error: "CHAT_NOT_FOUND" }); }
     });
+    socket.on("chat:leave", (chatId) => {
+      if (typeof chatId === "string") socket.leave("chat:" + chatId);
+    });
     socket.on("message:send", async (input, callback = () => {}) => {
       callback = typeof callback === "function" ? callback : () => {};
       try {
         const chat = await Chat.findOne({ _id: input?.chatId, participants: user._id });
-        const body = typeof input?.body === "string" ? input.body.trim() : "";
-        if (!chat || !body || body.length > 4000) return callback({ error: "MESSAGE_INVALID" });
-        const message = await Message.create({ chat: chat._id, sender: user._id, clientId: String(input.clientId || Date.now()), body, emotion: EMOTION_KEYS[input.emotion] || input.emotion || null, attachment: input.attachment, deliveredAt: new Date() });
+        if (!chat) return callback({ error: "MESSAGE_INVALID" });
+        const body = requireString(input?.body, "Message", { max: 4000 });
+        const clientId = requireString(String(input.clientId || Date.now()), "Client id", { max: 100 });
+        const existing = await Message.findOne({ chat: chat._id, sender: user._id, clientId }).populate("sender", "name avatarUrl");
+        if (existing) return callback({ data: messagePayload(existing), duplicate: true });
+        const attachment = input.attachment ? await assertOwnedAttachment({ url: input.attachment.url, userId: user._id, purpose: "message" }) : undefined;
+        const message = await Message.create({ chat: chat._id, sender: user._id, clientId, body, emotion: EMOTION_KEYS[input.emotion] || input.emotion || null, attachment });
+        const roomSockets = await io.in("chat:" + chat._id).fetchSockets();
+        if (roomSockets.some((roomSocket) => String(roomSocket.data?.user?._id || roomSocket.data?.user?.id) !== String(user._id))) { message.deliveredAt = new Date(); await message.save(); }
         chat.lastMessageAt = new Date();
         await chat.save();
         const populated = await Message.findById(message._id).populate("sender", "name avatarUrl");
-        const payload = { id: populated._id, chat: populated.chat, clientId: populated.clientId, sender: populated.sender, body: populated.body, emotion: populated.emotion, attachment: populated.attachment, createdAt: populated.createdAt };
+        const payload = messagePayload(populated);
         io.to("chat:" + chat._id).emit("message:new", payload);
         const recipients = await User.find({ _id: { $in: chat.participants, $ne: user._id }, deletedAt: null });
-        for (const recipient of recipients) await createNotification({ app: io.feeltokApp, user: recipient, actor: user, kind: "message", entityId: chat._id, title: "New message", body: user.name + " sent you a message." });
+        for (const recipient of recipients) {
+          const settings = chat.settings.find((row) => String(row.user) === String(recipient._id));
+          if (!settings?.muted) await createNotification({ app: io.feeltokApp, user: recipient, actor: user, kind: "message", entityId: chat._id, title: "New message", body: user.name + " sent you a message." });
+        }
         callback({ data: payload });
       } catch (error) {
+        if (error.code === 11000 && input?.chatId && input?.clientId) {
+          try {
+            const existing = await Message.findOne({ chat: input.chatId, sender: user._id, clientId: String(input.clientId) }).populate("sender", "name avatarUrl");
+            if (existing) return callback({ data: messagePayload(existing), duplicate: true });
+          } catch {}
+        }
         callback({ error: "MESSAGE_FAILED" });
       }
     });
@@ -81,15 +105,33 @@ function attachSocket(io, app) {
       try {
         const friendships = await Friendship.find({ status: "accepted", $or: [{ userA: user._id }, { userB: user._id }] }).lean();
         const friendIds = friendships.map((friendship) => String(friendship.userA) === String(user._id) ? friendship.userB : friendship.userA);
-        const recipients = await User.find({ _id: { $in: friendIds }, deletedAt: null, deactivatedAt: null, "privacy.onlineStatus": { $ne: false }, blockedUsers: { $ne: user._id } }).select("_id").lean();
+        const recipients = await User.find({ _id: { $in: friendIds, $nin: user.blockedUsers || [] }, deletedAt: null, deactivatedAt: null, "privacy.onlineStatus": { $ne: false }, blockedUsers: { $ne: user._id } }).select("_id").lean();
         for (const recipient of recipients) io.to("user:" + recipient._id).emit("presence", { userId: user._id, online: Boolean(input.online ?? true) });
+      } catch {}
+    });
+    socket.on("disconnect", async () => {
+      if (user.privacy?.onlineStatus === false) return;
+      try {
+        const remaining = await io.in("user:" + user._id).fetchSockets();
+        const online = remaining.length > 0;
+        const friendships = await Friendship.find({ status: "accepted", $or: [{ userA: user._id }, { userB: user._id }] }).lean();
+        const friendIds = friendships.map((friendship) => String(friendship.userA) === String(user._id) ? friendship.userB : friendship.userA);
+        const recipients = await User.find({ _id: { $in: friendIds, $nin: user.blockedUsers || [] }, deletedAt: null, deactivatedAt: null, "privacy.onlineStatus": { $ne: false }, blockedUsers: { $ne: user._id } }).select("_id").lean();
+        for (const recipient of recipients) io.to("user:" + recipient._id).emit("presence", { userId: user._id, online });
       } catch {}
     });
     socket.on("message:read", async (input = {}) => {
       if (!input.chatId || user.privacy?.readReceipts === false) return;
       try {
         const chat = await Chat.findOne({ _id: input.chatId, participants: user._id });
-        if (chat) socket.to("chat:" + chat._id).emit("message:read", { ...input, chat: chat._id, userId: user._id });
+        if (chat) {
+          const ids = Array.isArray(input.messageIds) ? input.messageIds : [];
+          if (ids.length) {
+            const unread = await Message.find({ _id: { $in: ids }, chat: chat._id, sender: { $ne: user._id }, "readBy.user": { $ne: user._id } }).select("_id").lean();
+            if (unread.length) await Message.updateMany({ _id: { $in: unread.map((row) => row._id) } }, { $push: { readBy: { user: user._id, readAt: new Date() } } });
+          }
+          socket.to("chat:" + chat._id).emit("message:read", { chat: chat._id, userId: user._id, messageIds: ids });
+        }
       } catch {}
     });
   });

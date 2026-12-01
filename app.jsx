@@ -625,11 +625,6 @@ function Shell({ path, account, accountLoading, accountError, children }) {
           columnNumber: 288
         }, this),
         label,
-        href === "/chat" && /* @__PURE__ */ jsxDEV("span", { className: "pill", style: { marginLeft: "auto", background: "#D6B294" }, children: "2" }, void 0, false, {
-          fileName: "<stdin>",
-          lineNumber: 7,
-          columnNumber: 316
-        }, this)
       ] }, href, true, {
         fileName: "<stdin>",
         lineNumber: 7,
@@ -2785,7 +2780,7 @@ function App() {
     fileName: "<stdin>",
     lineNumber: 15,
     columnNumber: 789
-  }, this) : path === "/chat" ? /* @__PURE__ */ jsxDEV(FeatureChat, {}, void 0, false, {
+  }, this) : path === "/chat" ? /* @__PURE__ */ jsxDEV(FeatureChat, { toast }, void 0, false, {
     fileName: "<stdin>",
     lineNumber: 15,
     columnNumber: 836
@@ -2813,7 +2808,7 @@ function App() {
     fileName: "<stdin>",
     lineNumber: 15,
     columnNumber: 1041
-  }, this) : /* @__PURE__ */ jsxDEV(Dashboard, { toast }, void 0, false, {
+  }, this) : /* @__PURE__ */ jsxDEV(SocialDashboard, { toast }, void 0, false, {
     fileName: "<stdin>",
     lineNumber: 15,
     columnNumber: 1058

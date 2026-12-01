@@ -8,6 +8,7 @@ test("assigned schemas validate profile, chat and relationship invariants withou
   const User = mongoose.model("User");
   const Chat = mongoose.model("Chat");
   const Friendship = mongoose.model("Friendship");
+  const Activity = mongoose.model("Activity");
   const inviteId = new mongoose.Types.ObjectId();
   const user = new User({ name: "Example Person", email: "example@example.com", passwordHash: "hash", inviteId, avatarPosition: { objectPosition: "12% 88%", zoom: 1.5 } });
   await user.validate();
@@ -24,4 +25,26 @@ test("assigned schemas validate profile, chat and relationship invariants withou
 
   const friendship = new Friendship({ userA: new mongoose.Types.ObjectId(), userB: new mongoose.Types.ObjectId(), requestedBy: new mongoose.Types.ObjectId() });
   await assert.rejects(friendship.validate(), (error) => Boolean(error.errors.requestedBy));
+  const savedActivity = new Activity({ sender: user._id, recipient: directUser._id, emotion: "Gratitude", message: "Thank you", savedBy: [{ user: directUser._id }] });
+  await savedActivity.validate();
+  assert.equal(String(savedActivity.savedBy[0].user), String(directUser._id));
+});
+
+test("message collaboration fields and private conversation settings validate without MongoDB", async () => {
+  const Chat = mongoose.model("Chat");
+  const Message = mongoose.model("Message");
+  const owner = new mongoose.Types.ObjectId();
+  const chat = new Chat({ participants: [owner, new mongoose.Types.ObjectId()], settings: [{ user: owner, pinned: true, muted: true }] });
+  await chat.validate();
+  assert.equal(chat.settings[0].pinned, true);
+  assert.equal(chat.settings[0].archived, false);
+
+  const message = new Message({ chat: chat._id, sender: owner, clientId: "review-client-1", body: "A thoughtful note", reactions: [{ user: owner, emotion: "Gratitude" }] });
+  await message.validate();
+  assert.equal(message.reactions[0].emotion, "Gratitude");
+  const emojiReaction = new Message({ chat: chat._id, sender: owner, clientId: "review-client-emoji", body: "An emoji reaction", reactions: [{ user: owner, emoji: "😂" }] });
+  await emojiReaction.validate();
+  assert.equal(emojiReaction.reactions[0].emoji, "😂");
+  const invalidReaction = new Message({ chat: chat._id, sender: owner, clientId: "review-client-2", body: "A note", reactions: [{ user: owner, emotion: "Like" }] });
+  await assert.rejects(invalidReaction.validate(), (error) => Boolean(error.errors["reactions.0.emotion"]));
 });

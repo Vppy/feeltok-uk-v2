@@ -7,6 +7,11 @@ const MessageSchema = new mongoose.Schema({
   body: { type: String, required: true, maxlength: 4000 },
   emotion: { type: String, enum: ["Love", "Gratitude", "Apology", "Appreciation", "Mindfulness", "Thank You"], default: null },
   attachment: { kind: { type: String, enum: ["image", "sticker", "emoji"] }, url: { type: String, maxlength: 2048 } },
+  replyTo: { type: mongoose.Schema.Types.ObjectId, ref: "Message", default: null },
+  forwardedFrom: { type: mongoose.Schema.Types.ObjectId, ref: "Message", default: null },
+  editedAt: { type: Date, default: null },
+  deletedAt: { type: Date, default: null },
+  reactions: [{ user: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true }, emotion: { type: String, enum: ["Love", "Gratitude", "Apology", "Appreciation", "Mindfulness", "Thank You"], default: null }, emoji: { type: String, maxlength: 20, default: null }, createdAt: { type: Date, default: Date.now } }],
   deliveredAt: { type: Date, default: null },
   readBy: [{ user: { type: mongoose.Schema.Types.ObjectId, ref: "User" }, readAt: Date }]
 }, { timestamps: true });

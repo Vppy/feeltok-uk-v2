@@ -1,5 +1,3 @@
-const mockUser = { id: "u_maya", name: "Maya Chen", email: "maya@example.com", story: "I believe the best conversations happen over something warm.", roles: ["Friend", "Daughter"], emotionIndex: 74 };
-
 const API_BASE = globalThis.__FEELTOK_API_BASE__ || "http://localhost:4000/api";
 let csrfToken;
 
@@ -85,11 +83,19 @@ async function uploadAsset(file, purpose) {
   const result = await uploadAssetResult(file, purpose);
   return result.data || null;
 }
+async function uploadAttachment(file, purpose) {
+  const form = new FormData();
+  form.append("file", file);
+  form.append("purpose", purpose);
+  return apiRequest("/uploads/attachment", { method: "POST", body: form });
+}
 
 async function getActivityStatsResult() { return apiRequest("/activities/stats"); }
 async function getActivityStats() { const result = await apiRequest("/activities/stats"); return result.data || null; }
-async function getFriendsResult(search = "") { return apiRequest("/users/me/friends" + (search ? "?search=" + encodeURIComponent(search) : "")); }
-async function getFriends(search = "") { const result = await apiRequest("/users/me/friends" + (search ? "?search=" + encodeURIComponent(search) : "")); return result.data?.friends || []; }
+async function getFriendsResult(search = "") { const result = await apiRequest("/users/me/friends" + (search ? "?search=" + encodeURIComponent(search) : "")); if (!result.error) result.data = { ...(result.data || {}), friends: (result.data?.friends || []).map((user) => ({ ...user, _id: user._id || user.id, id: user.id || user._id })) }; return result; }
+async function getFriends(search = "") { const result = await getFriendsResult(search); return result.data?.friends || []; }
+async function searchUsersResult(query) { return apiRequest("/users/search?query=" + encodeURIComponent(query || "")); }
+async function sendFriendRequest(userId) { return apiRequest("/users/me/friend-requests", { method: "POST", body: { userId } }); }
 async function removeFriend(id) { return apiRequest("/users/me/friends/" + encodeURIComponent(id), { method: "DELETE" }); }
 
 async function getNotifications(options = {}) {
@@ -131,23 +137,40 @@ async function muteNotifications(duration) { return apiRequest("/notifications/m
 async function unmuteNotifications() { return apiRequest("/notifications/unmute", { method: "POST", body: {} }); }
 
 async function getActivities(options = {}) {
-  const query = new URLSearchParams(options);
+  const query = new URLSearchParams();
+  for (const [key, value] of Object.entries(options)) if (value !== undefined && value !== null && value !== "") query.set(key, value);
   const result = await apiRequest("/activities" + (query.toString() ? "?" + query : ""));
   return result.data?.items || [];
 }
 async function getActivitiesResult(options = {}) {
-  const query = new URLSearchParams(options);
+  const query = new URLSearchParams();
+  for (const [key, value] of Object.entries(options)) if (value !== undefined && value !== null && value !== "") query.set(key, value);
   return apiRequest("/activities" + (query.toString() ? "?" + query : ""));
 }
-async function sendFeeling(input) { if (globalThis.__FEELTOK_USE_API__) return apiRequest("/activities", { method: "POST", body: input }); return { data: input }; }
+async function sendFeeling(input) { return apiRequest("/activities", { method: "POST", body: input }); }
 async function getInvites() { if (globalThis.__FEELTOK_USE_API__) { const result = await apiRequest("/invites"); return result.data || []; } return [{ id: "i1", code: "FEEL-5N2P", status: "pending", createdAt: "2025-05-18" }]; }
 async function createInvite(input = {}) { if (globalThis.__FEELTOK_USE_API__) { const result = await apiRequest("/invites", { method: "POST", body: input }); return result.data || null; } return { id: crypto.randomUUID(), code: "FEEL-" + Math.random().toString(36).slice(2, 6).toUpperCase(), status: "pending", createdAt: new Date().toISOString() }; }
 
-// The legacy dashboard/timeline preview remains available until those pages are migrated.
-async function getUser() { if (globalThis.__FEELTOK_USE_API__) return (await getAuthenticatedUser()) || mockUser; return mockUser; }
+async function getUser() { return (await getAuthenticatedUser()) || null; }
 
-const API_ENDPOINTS = ["POST /api/auth/register", "POST /api/auth/login", "POST /api/auth/logout", "POST /api/auth/forgot-password", "POST /api/auth/reset-password", "GET /api/users/me", "PATCH /api/users/me", "DELETE /api/users/me", "GET /api/users/me/data-export", "GET|POST /api/activities", "GET /api/activities/:id", "POST /api/activities/:id/acknowledge", "POST /api/activities/:id/reciprocate", "GET|POST /api/invites", "GET /api/invites/:id", "GET|PATCH|POST|DELETE /api/notifications", "PATCH /api/notifications/preferences", "GET|POST /api/chats", "GET|POST /api/chats/:id/messages"];
+async function acknowledgeActivity(id) { return apiRequest(`/activities/${encodeURIComponent(id)}/acknowledge`, { method: "POST", body: {} }); }
+async function reciprocateActivity(id, input = {}) { return apiRequest(`/activities/${encodeURIComponent(id)}/reciprocate`, { method: "POST", body: input }); }
+async function updateActivity(id, input) { return apiRequest(`/activities/${encodeURIComponent(id)}`, { method: "PATCH", body: input }); }
+async function deleteActivity(id) { return apiRequest(`/activities/${encodeURIComponent(id)}`, { method: "DELETE" }); }
+async function toggleActivitySaved(id) { return apiRequest(`/activities/${encodeURIComponent(id)}/save`, { method: "POST", body: {} }); }
+async function getChatsResult() { return apiRequest("/chats"); }
+async function createChat(input) { return apiRequest("/chats", { method: "POST", body: input }); }
+async function getChatMessages(id, options = {}) { const query = new URLSearchParams(options); return apiRequest(`/chats/${encodeURIComponent(id)}/messages${query.toString() ? `?${query}` : ""}`); }
+async function sendChatMessage(id, input) { return apiRequest(`/chats/${encodeURIComponent(id)}/messages`, { method: "POST", body: input }); }
+async function markChatRead(id, messageIds) { return apiRequest(`/chats/${encodeURIComponent(id)}/read`, { method: "POST", body: { messageIds } }); }
+async function updateChatSettings(id, input) { return apiRequest(`/chats/${encodeURIComponent(id)}/settings`, { method: "PATCH", body: input }); }
+async function updateChatMessage(chatId, messageId, body) { return apiRequest(`/chats/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(messageId)}`, { method: "PATCH", body: { body } }); }
+async function deleteChatMessage(chatId, messageId) { return apiRequest(`/chats/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(messageId)}`, { method: "DELETE" }); }
+async function reactToChatMessage(chatId, messageId, emoji) { return apiRequest(`/chats/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(messageId)}/reactions`, { method: "POST", body: { emoji } }); }
+async function forwardChatMessage(chatId, messageId, targetChatId) { return apiRequest(`/chats/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(messageId)}/forward`, { method: "POST", body: { clientId: crypto.randomUUID(), targetChatId } }); }
+
+const API_ENDPOINTS = ["POST /api/auth/register", "POST /api/auth/login", "POST /api/auth/logout", "POST /api/auth/forgot-password", "POST /api/auth/reset-password", "GET /api/users/me", "GET /api/users/search", "POST /api/users/me/friend-requests", "PATCH /api/users/me", "DELETE /api/users/me", "GET /api/users/me/data-export", "GET|POST /api/activities", "GET /api/activities/stats", "GET /api/activities/:id", "PATCH|DELETE /api/activities/:id", "POST /api/activities/:id/acknowledge", "POST /api/activities/:id/save", "POST /api/activities/:id/reciprocate", "GET|POST /api/invites", "GET /api/invites/:id", "GET|PATCH|POST|DELETE /api/notifications", "PATCH /api/notifications/preferences", "GET|POST /api/chats", "PATCH /api/chats/:id/settings", "GET /api/chats/:id/messages", "POST /api/chats/:id/messages", "PATCH|DELETE /api/chats/:id/messages/:messageId", "POST /api/chats/:id/messages/:messageId/reactions", "POST /api/chats/:id/messages/:messageId/forward", "POST /api/chats/:id/read", "POST /api/uploads/attachment"];
 
 export {
-  API_ENDPOINTS, apiErrorMessage, apiRequest, assetUrl, blockUser, bulkNotifications, changePassword, clearNotifications, createInvite, deactivateAccount, deleteAccount, deleteNotification, exportData, getActivities, getActivitiesResult, getActivityStats, getActivityStatsResult, getAuthenticatedUser, getAuthenticatedUserResult, getBlockedUsers, getBlockedUsersResult, getFriends, getFriendsResult, getInvites, getNotifications, getNotificationsResult, getProfile, getProfileResult, getSecurityEvents, getSecurityEventsResult, getSessions, getSessionsResult, getUnreadCount, getUnreadCountResult, getUser, logoutAll, muteNotifications, removeFriend, restoreNotification, revokeSession, sendFeeling, unblockUser, unmuteNotifications, updateDnd, updateNotification, updateNotificationPreferences, updatePrivacy, updateProfile, updateProfileResult, uploadAsset, uploadAssetResult
+  API_ENDPOINTS, acknowledgeActivity, toggleActivitySaved, apiErrorMessage, apiRequest, assetUrl, blockUser, bulkNotifications, changePassword, clearNotifications, createChat, createInvite, deactivateAccount, deleteAccount, deleteActivity, deleteChatMessage, deleteNotification, exportData, forwardChatMessage, getActivities, getActivitiesResult, getActivityStats, getActivityStatsResult, getAuthenticatedUser, getAuthenticatedUserResult, getBlockedUsers, getBlockedUsersResult, getChatMessages, getChatsResult, getFriends, getFriendsResult, getInvites, getNotifications, getNotificationsResult, getProfile, getProfileResult, getSecurityEvents, getSecurityEventsResult, getSessions, getSessionsResult, getUnreadCount, getUnreadCountResult, getUser, logoutAll, markChatRead, muteNotifications, reactToChatMessage, reciprocateActivity, removeFriend, restoreNotification, revokeSession, searchUsersResult, sendChatMessage, sendFeeling, sendFriendRequest, unblockUser, unmuteNotifications, updateActivity, updateChatMessage, updateChatSettings, updateDnd, updateNotification, updateNotificationPreferences, updatePrivacy, updateProfile, updateProfileResult, uploadAsset, uploadAssetResult, uploadAttachment
 };
