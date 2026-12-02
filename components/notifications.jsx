@@ -1,404 +1,245 @@
-import { Fragment, jsxDEV } from "react/jsx-dev-runtime";
-import React, { useEffect, useState } from "react";
-import { Bell, CheckCheck, ChevronRight, Mail, Settings, UserRound, Wind } from "lucide-react";
-import { connectFeelSocket } from "../lib/socket.ts";
-const base = [{ id: "n1", type: "activity", title: "Amelia sent you a little love", body: "\u201CThinking of you, always.\u201D", emotion: "Love", avatar: "AR", time: "8 min ago", route: "/timeline", unread: true }, { id: "n2", type: "message", title: "Jonah sent you a message", body: "Thank you for listening, Maya.", emotion: "Gratitude", avatar: "JC", time: "35 min ago", route: "/chat", unread: true }, { id: "n3", type: "acknowledgement", title: "Amelia acknowledged your note", body: "A little care came back your way.", emotion: "Appreciation", avatar: "AR", time: "2 hours ago", route: "/timeline", unread: true }, { id: "n4", type: "invite", title: "Your invite was accepted", body: "A new connection is here.", emotion: "Thank You", avatar: "LM", time: "Yesterday", route: "/invite", unread: false }, { id: "n5", type: "nudge", title: "A gentle reminder to pause", body: "Take one soft breath for yourself.", emotion: "Mindfulness", avatar: "", time: "Yesterday", route: "/mindfulness", unread: false }, { id: "n6", type: "activity", title: "Jonah sent you gratitude", body: "\u201CYou made a hard day easier.\u201D", emotion: "Gratitude", avatar: "JC", time: "Monday", route: "/timeline", unread: false }, { id: "n7", type: "message", title: "Amelia sent a message", body: "I\u2019m here whenever you need.", emotion: "Love", avatar: "AR", time: "Monday", route: "/chat", unread: false }, { id: "n8", type: "acknowledgement", title: "You received a thank you", body: "Your message made a difference.", emotion: "Thank You", avatar: "LM", time: "Last week", route: "/timeline", unread: false }];
-const labels = { activity: "Activity received", acknowledgement: "Acknowledged or reciprocated", invite: "Invite accepted", message: "Chat message", nudge: "Daily nudge" }, colors = { "Love": "#A2646A", "Gratitude": "#D6B294", "Apology": "#F3C4C6", "Appreciation": "#C9868D", "Mindfulness": "#B89A7A", "Thank You": "#E6A4A8" };
-function nav(p) {
-  history.pushState({}, "", p);
-  dispatchEvent(new PopStateEvent("popstate"));
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { apiErrorMessage, apiRequest, bulkNotifications, clearNotifications, getNotifications, getNotificationsResult, getProfileResult, getUnreadCount, muteNotifications, restoreNotification, unmuteNotifications, updateNotification } from "../lib/api.ts";
+import Avatar from "./avatar.jsx";
+import {
+  Bell,
+  Check,
+  CheckCheck,
+  ChevronRight,
+  Clock,
+  Heart,
+  MessageCircle,
+  MoreHorizontal,
+  Search,
+  Shield,
+  Sparkles,
+  Trash2,
+  UserPlus,
+  Wind,
+  X
+} from "lucide-react";
+
+const h = React.createElement;
+
+const FILTERS = [
+  ["all", "All"],
+  ["unread", "Unread"],
+  ["feelings", "Feelings"],
+  ["messages", "Messages"],
+  ["requests", "Friend Requests"],
+  ["reactions", "Reactions"]
+];
+
+const MUTE_OPTIONS = [
+  ["30m", "30 minutes"],
+  ["1h", "1 hour"],
+  ["8h", "8 hours"],
+  ["24h", "24 hours"],
+  ["until-enabled", "Until manually enabled"]
+];
+
+function go(path) {
+  history.pushState({}, "", path);
+  dispatchEvent(new Event("popstate"));
+  scrollTo(0, 0);
 }
-function Glyph({ emotion }) {
-  return /* @__PURE__ */ jsxDEV("span", { className: "notification-glyph", style: { background: colors[emotion] || colors.Love }, children: emotion === "Mindfulness" ? /* @__PURE__ */ jsxDEV(Wind, { size: 15 }, void 0, false, {
-    fileName: "<stdin>",
-    lineNumber: 2,
-    columnNumber: 1952
-  }, this) : emotion === "Love" ? "\u2665" : emotion === "Gratitude" ? "\u2726" : emotion === "Apology" ? "\u25CC" : emotion === "Appreciation" ? "\u273F" : "\u2661" }, void 0, false, {
-    fileName: "<stdin>",
-    lineNumber: 2,
-    columnNumber: 1840
-  }, this);
+
+function normalize(item) {
+  const kind = item.kind === "activity" ? "feelings" : item.kind === "message" ? "messages" : item.kind === "invite" ? "requests" : item.kind === "acknowledgement" || item.kind === "reaction" ? "reactions" : "system";
+  const icon = kind === "feelings" ? Heart : kind === "messages" ? MessageCircle : kind === "requests" ? UserPlus : kind === "reactions" ? Sparkles : Wind;
+  const created = new Date(item.createdAt);
+  const today = new Date();
+  const group = created.toDateString() === today.toDateString() ? "Today" : created.getTime() > today.getTime() - 48 * 60 * 60 * 1000 ? "Yesterday" : "Earlier";
+  return { ...item, id: String(item.id), kind, title: item.title || "Notification", sender: item.actor?.name || "FeelTok", unread: !item.readAt, time: created.toLocaleString(), group, route: kind === "messages" ? "/chat" : kind === "requests" ? "/invite" : "/timeline", icon, tone: kind === "feelings" ? "love" : kind === "messages" ? "gratitude" : kind === "reactions" ? "appreciation" : "thanks", request: kind === "requests", senderAvailable: Boolean(item.actor) };
 }
-function read() {
-  try {
-    return JSON.parse(localStorage.getItem("feel-notifications") || "null") || base;
-  } catch {
-    return base;
-  }
-}
-function save(items) {
-  localStorage.setItem("feel-notifications", JSON.stringify(items));
-}
-function NotificationBell() {
-  const [open, setOpen] = useState(false), [items, setItems] = useState(read), [notice, setNotice] = useState(""), [connected, setConnected] = useState(true);
-  const unread = items.filter((n) => n.unread).length;
+
+function useNotificationSummary() {
+  const [items, setItems] = useState([]);
+  const [unread, setUnread] = useState(0);
   useEffect(() => {
-    save(items);
-  }, [items]);
+    const load = () => Promise.all([getNotifications({ limit: 4 }), getUnreadCount()]).then(([data, count]) => { setItems((data?.items || []).map(normalize)); if (count !== null) setUnread(count); });
+    load();
+    const sync = (event) => { if (event.detail?.count !== undefined) setUnread(event.detail.count); else load(); };
+    window.addEventListener("feeltok-notifications-unread", sync);
+    window.addEventListener("feeltok-notifications-refresh", sync);
+    return () => { window.removeEventListener("feeltok-notifications-unread", sync); window.removeEventListener("feeltok-notifications-refresh", sync); };
+  }, []);
+  return { items, unread };
+}
+
+function mutePreference(user) {
+  const preferences = user?.notificationPreferences || {};
+  if (!preferences.muteLabel) return null;
+  if (preferences.muteLabel !== "forever" && (!preferences.muteUntil || new Date(preferences.muteUntil) <= new Date())) return null;
+  const value = preferences.muteLabel === "today" ? "24h" : preferences.muteLabel === "forever" ? "until-enabled" : preferences.muteLabel;
+  const label = MUTE_OPTIONS.find(([option]) => option === value)?.[1] || "Muted";
+  return { value, label };
+}
+
+function useMutePreference() {
+  const [mute, setMute] = useState(null);
   useEffect(() => {
-    const sync = () => {
-      const next = read();
-      setItems((old) => JSON.stringify(old) === JSON.stringify(next) ? old : next);
-    };
-    window.addEventListener("feel-notification-change", sync);
-    window.addEventListener("storage", sync);
+    getProfileResult().then((result) => { if (!result.error) setMute(mutePreference(result.data?.user)); });
+    const sync = (event) => setMute(event.detail?.mute || null);
+    window.addEventListener("feeltok-notification-mute-change", sync);
+    return () => window.removeEventListener("feeltok-notification-mute-change", sync);
+  }, []);
+  const updateMute = async (next) => {
+    const result = next ? await muteNotifications(next.value === "until-enabled" ? "forever" : next.value) : await unmuteNotifications();
+    if (result.error) return false;
+    setMute(next);
+    window.dispatchEvent(new CustomEvent("feeltok-notification-mute-change", { detail: { mute: next } }));
+  };
+  return [mute, updateMute];
+}
+
+function Dialog({ title, onClose, children, danger = false, eyebrow = "A small next step" }) {
+  const dialogRef = useRef(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  useEffect(() => {
+    const previous = document.activeElement;
+    dialogRef.current?.focus();
+    const onKeyDown = (event) => event.key === "Escape" && onCloseRef.current();
+    document.addEventListener("keydown", onKeyDown);
     return () => {
-      window.removeEventListener("feel-notification-change", sync);
-      window.removeEventListener("storage", sync);
+      document.removeEventListener("keydown", onKeyDown);
+      previous?.focus?.();
     };
   }, []);
-  useEffect(() => {
-    const socket = connectFeelSocket();
-    if (!socket) return;
-    const arrival = (n) => {
-      let item = { id: n.id || String(Date.now()), type: n.type || "activity", title: n.title || "You have a new update", body: n.body || "", emotion: n.emotion || "Love", avatar: n.avatar || "", time: "Just now", route: n.route || "/notifications", unread: true, emailed: !!n.emailed };
-      setItems((x) => [item, ...x]);
-      setNotice(item.title);
-    };
-    socket.on("notification:new", arrival);
-    socket.on("connect", () => setConnected(true));
-    socket.on("disconnect", () => setConnected(false));
-    return () => socket.disconnect();
-  }, []);
-  useEffect(() => {
-    if (!notice) return;
-    let t = setTimeout(() => setNotice(""), 3e3);
-    return () => clearTimeout(t);
-  }, [notice]);
-  return /* @__PURE__ */ jsxDEV("div", { className: "notify-anchor", children: [
-    /* @__PURE__ */ jsxDEV("button", { className: "icon-btn notify-bell " + (unread ? "has-unread" : ""), "aria-label": "Notifications, " + unread + " unread", "aria-expanded": open, onClick: () => setOpen(!open), children: [
-      /* @__PURE__ */ jsxDEV(Bell, { size: 18 }, void 0, false, {
-        fileName: "<stdin>",
-        lineNumber: 3,
-        columnNumber: 1450
-      }, this),
-      unread > 0 && /* @__PURE__ */ jsxDEV("i", { children: unread }, void 0, false, {
-        fileName: "<stdin>",
-        lineNumber: 3,
-        columnNumber: 1478
-      }, this)
-    ] }, void 0, true, {
-      fileName: "<stdin>",
-      lineNumber: 3,
-      columnNumber: 1283
-    }, this),
-    open && /* @__PURE__ */ jsxDEV(Fragment, { children: [
-      /* @__PURE__ */ jsxDEV("button", { className: "dropdown-dismiss", "aria-label": "Close notifications", onClick: () => setOpen(false) }, void 0, false, {
-        fileName: "<stdin>",
-        lineNumber: 3,
-        columnNumber: 1512
-      }, this),
-      /* @__PURE__ */ jsxDEV("section", { className: "notify-dropdown glass", children: [
-        /* @__PURE__ */ jsxDEV("div", { className: "between", children: [
-          /* @__PURE__ */ jsxDEV("b", { children: "Notifications" }, void 0, false, {
-            fileName: "<stdin>",
-            lineNumber: 3,
-            columnNumber: 1680
-          }, this),
-          /* @__PURE__ */ jsxDEV("button", { className: "text-link", onClick: () => setItems((x) => x.map((n) => ({ ...n, unread: false }))), children: "Mark all read" }, void 0, false, {
-            fileName: "<stdin>",
-            lineNumber: 3,
-            columnNumber: 1700
-          }, this)
-        ] }, void 0, true, {
-          fileName: "<stdin>",
-          lineNumber: 3,
-          columnNumber: 1655
-        }, this),
-        items.slice(0, 8).map((n) => /* @__PURE__ */ jsxDEV("button", { className: "notify-preview " + (n.unread ? "unread" : ""), onClick: () => {
-          setItems((x) => x.map((i) => i.id === n.id ? { ...i, unread: false } : i));
-          setOpen(false);
-          nav(n.route);
-        }, children: [
-          /* @__PURE__ */ jsxDEV(Glyph, { emotion: n.emotion }, void 0, false, {
-            fileName: "<stdin>",
-            lineNumber: 3,
-            columnNumber: 2015
-          }, this),
-          /* @__PURE__ */ jsxDEV("span", { children: [
-            /* @__PURE__ */ jsxDEV("b", { children: n.title }, void 0, false, {
-              fileName: "<stdin>",
-              lineNumber: 3,
-              columnNumber: 2049
-            }, this),
-            /* @__PURE__ */ jsxDEV("small", { children: n.time }, void 0, false, {
-              fileName: "<stdin>",
-              lineNumber: 3,
-              columnNumber: 2065
-            }, this)
-          ] }, void 0, true, {
-            fileName: "<stdin>",
-            lineNumber: 3,
-            columnNumber: 2043
-          }, this),
-          n.unread && /* @__PURE__ */ jsxDEV("i", {}, void 0, false, {
-            fileName: "<stdin>",
-            lineNumber: 3,
-            columnNumber: 2106
-          }, this)
-        ] }, n.id, true, {
-          fileName: "<stdin>",
-          lineNumber: 3,
-          columnNumber: 1842
-        }, this)),
-        /* @__PURE__ */ jsxDEV("a", { className: "notify-view", href: "/notifications", onClick: (e) => {
-          e.preventDefault();
-          setOpen(false);
-          nav("/notifications");
-        }, children: [
-          "View all ",
-          /* @__PURE__ */ jsxDEV(ChevronRight, { size: 15 }, void 0, false, {
-            fileName: "<stdin>",
-            lineNumber: 3,
-            columnNumber: 2251
-          }, this)
-        ] }, void 0, true, {
-          fileName: "<stdin>",
-          lineNumber: 3,
-          columnNumber: 2122
-        }, this)
-      ] }, void 0, true, {
-        fileName: "<stdin>",
-        lineNumber: 3,
-        columnNumber: 1612
-      }, this)
-    ] }, void 0, true, {
-      fileName: "<stdin>",
-      lineNumber: 3,
-      columnNumber: 1510
-    }, this),
-    notice && /* @__PURE__ */ jsxDEV("div", { className: "live-notice", role: "status", children: notice }, void 0, false, {
-      fileName: "<stdin>",
-      lineNumber: 3,
-      columnNumber: 2303
-    }, this),
-    !connected && /* @__PURE__ */ jsxDEV("span", { className: "socket-status", children: "Reconnecting\u2026" }, void 0, false, {
-      fileName: "<stdin>",
-      lineNumber: 3,
-      columnNumber: 2374
-    }, this)
-  ] }, void 0, true, {
-    fileName: "<stdin>",
-    lineNumber: 3,
-    columnNumber: 1252
-  }, this);
+  return h("div", { className: "fs-modal-backdrop", onMouseDown: (event) => event.target === event.currentTarget && onClose() }, h("section", { className: "fs-modal neu-raised " + (danger ? "fs-modal-danger" : ""), role: "dialog", "aria-modal": "true", "aria-labelledby": "notification-dialog-title", tabIndex: -1, ref: dialogRef }, h("div", { className: "fs-modal-head" }, h("div", null, h("span", { className: "eyebrow orange" }, eyebrow), h("h2", { id: "notification-dialog-title", className: "serif" }, title)), h("button", { className: "icon-btn", type: "button", "aria-label": "Close dialog", onClick: onClose }, h(X, { size: 18 }))), children));
 }
+
+function MuteDialog({ mute, onClose, onChange }) {
+  return h(Dialog, { title: mute ? "Notifications are muted" : "Mute notifications", onClose, eyebrow: "A little quiet time" }, h("p", { className: "muted" }, mute ? "The selected mute preference is active." : "Choose how long notifications should be quiet."), h("div", { className: "fs-mute-options" }, MUTE_OPTIONS.map(([value, label]) => h("button", { className: "fs-mute-option " + (mute?.value === value ? "active" : ""), type: "button", key: value, onClick: () => onChange({ value, label }) }, h(Clock, { size: 15 }), h("span", null, label), mute?.value === value && h(Check, { size: 15 })))), mute && h("button", { className: "text-link fs-unmute-link", type: "button", onClick: () => onChange(null) }, h(Bell, { size: 14 }), " Unmute notifications"));
+}
+
+function NotificationGlyph({ item }) {
+  const Icon = item.icon || Bell;
+  return h("span", { className: "fs-notification-glyph fs-tone-" + item.tone, "aria-hidden": "true" }, h(Icon, { size: 16 }));
+}
+
+function NotificationBell() {
+  const [open, setOpen] = useState(false);
+  const { items, unread } = useNotificationSummary();
+  const [mute] = useMutePreference();
+  const previewRows = items.slice(0, 4).map((item) => h("button", { className: "notify-preview " + (item.unread ? "unread" : ""), type: "button", key: item.id, onClick: async () => { const result = await updateNotification(item.id, "read"); if (!result.error) window.dispatchEvent(new CustomEvent("feeltok-notifications-refresh")); setOpen(false); go(item.route); } }, h(Avatar, { name: item.sender, src: item.actor?.avatarUrl, className: "notify-avatar" }), h("span", null, h("b", null, item.title), h("small", null, item.time)), item.unread && h("i", null)));
+  const dropdown = open && h(React.Fragment, null, h("button", { className: "dropdown-dismiss", type: "button", "aria-label": "Close notifications", onClick: () => setOpen(false) }), h("section", { className: "notify-dropdown glass", "aria-label": "Notifications" }, h("div", { className: "fs-dropdown-label" }, h("strong", null, "Notifications")), mute && h("div", { className: "fs-dropdown-note" }, h(Clock, { size: 12 }), " Muted for ", mute.label), !mute && h("div", { className: "fs-dropdown-note" }, "Your latest account notifications appear here."), previewRows, !previewRows.length && h("div", { className: "fs-dropdown-note" }, "All quiet here."), h("button", { className: "notify-view", type: "button", onClick: () => { setOpen(false); go("/notifications"); } }, "Open notification centre", h(ChevronRight, { size: 15 }))));
+  return h("div", { className: "notify-anchor" }, h("button", { className: "icon-btn notify-bell " + (unread ? "has-unread" : ""), type: "button", "aria-label": "Notifications, " + unread + " unread", "aria-expanded": open, onClick: () => setOpen((value) => !value) }, h(Bell, { size: 18 }), unread > 0 && h("i", null, unread)), dropdown);
+}
+
+function EmptyNotifications({ onClearFilter, search }) {
+  return h("div", { className: "fs-empty-card neu-raised" }, h("span", { className: "fs-empty-icon" }, h(Bell, { size: 22 })), h("div", null, h("h2", { className: "serif" }, search ? "No matching moments." : "All quiet here."), h("p", { className: "muted" }, search ? "Try a different sender or phrase." : "New moments will appear here."), onClearFilter && h("button", { className: "text-link", type: "button", onClick: onClearFilter }, "Show all notifications")));
+}
+
+function kindLabel(kind) {
+  return kind === "feelings" ? "Feeling" : kind === "messages" ? "Message" : kind === "requests" ? "Friend request" : "Reaction";
+}
+
+function NotificationCard({ item, selected, selectionMode, onSelect, onUpdate, onDelete, onOpen, onSender, onRequest }) {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [requestState, setRequestState] = useState("");
+  const [requestPending, setRequestPending] = useState(false);
+  const Icon = item.icon || Bell;
+  const senderAvatar = h(Avatar, { name: item.sender, src: item.actor?.avatarUrl, className: "fs-notification-avatar" });
+  const sender = item.senderAvailable === false ? h("span", { className: "fs-notification-avatar", "aria-hidden": "true" }, senderAvatar) : h("button", { className: "fs-notification-avatar fs-sender-button", type: "button", onClick: onSender, "aria-label": "Open " + item.sender + " profile" }, senderAvatar);
+  const titleNode = item.senderAvailable === false ? h("strong", null, item.title) : h("span", { className: "fs-notification-title-copy" }, h("button", { className: "fs-notification-sender-name", type: "button", onClick: onSender }, item.sender), h("span", null, item.title.replace(item.sender, "")));
+  const menu = menuOpen && h("div", { className: "fs-action-menu" }, h("button", { type: "button", onClick: () => { onUpdate({ ...item, unread: !item.unread }); setMenuOpen(false); } }, item.unread ? h(Check, { size: 14 }) : h(Bell, { size: 14 }), item.unread ? "Mark as read" : "Mark as unread"), h("button", { type: "button", onClick: () => { onDelete([item.id]); setMenuOpen(false); } }, h(Trash2, { size: 14 }), "Delete"));
+  const actions = h("div", { className: "fs-notification-menu" }, h("button", { className: "icon-btn", type: "button", "aria-label": "More notification actions", "aria-expanded": menuOpen, onClick: () => setMenuOpen((value) => !value) }, h(MoreHorizontal, { size: 17 })), menu);
+  const main = h("div", { className: "fs-notification-main" }, selectionMode && h("input", { className: "fs-notification-check", type: "checkbox", checked: selected, onChange: () => onSelect(item.id), "aria-label": "Select " + item.title }), sender, h(NotificationGlyph, { item }), h("div", { className: "fs-notification-copy" }, h("div", { className: "fs-notification-title" }, titleNode, item.unread && h("span", { className: "fs-unread-dot", title: "Unread" })), h("p", null, item.body), h("small", null, item.time, " · ", kindLabel(item.kind))), actions);
+  const handleRequest = async (action) => {
+    if (requestPending) return;
+    setRequestPending(true);
+    try {
+      const ok = await onRequest(item.id, action);
+      setRequestState(ok ? action === "accept" ? "Accepted" : "Declined" : action === "accept" ? "Could not accept" : "Could not decline");
+    } finally {
+      setRequestPending(false);
+    }
+  };
+  const requestActions = item.request && h("div", { className: "fs-request-actions" }, requestState ? h("span", { className: "fs-local-note" }, requestState) : h(React.Fragment, null, h("button", { className: "btn btn-primary", type: "button", disabled: requestPending, onClick: () => handleRequest("accept") }, "Accept"), h("button", { className: "btn btn-soft", type: "button", disabled: requestPending, onClick: () => handleRequest("decline") }, "Decline")));
+  return h("article", { className: "fs-notification-card neu-raised " + (item.unread ? "is-unread" : "") + (selected ? " is-selected" : "") }, main, requestActions, h("button", { className: "fs-open-activity", type: "button", onClick: () => onOpen(item.route) }, h(Icon, { size: 14 }), "Open activity", h(ChevronRight, { size: 14 })));
+}
+
 function Notifications() {
-  const [items, setItems] = useState(read), [filter, setFilter] = useState("All"), [type, setType] = useState("All"), [loading, setLoading] = useState(true);
+  const [items, setItems] = useState([]);
+  const [mute, updateMute] = useMutePreference();
+  const [filter, setFilter] = useState("all");
+  const [query, setQuery] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [selectionMode, setSelectionMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState([]);
+  const [deleteIds, setDeleteIds] = useState(null);
+  const [clearAllPending, setClearAllPending] = useState(false);
+  const [muteOpen, setMuteOpen] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [endOfList, setEndOfList] = useState(false);
+  const [nextCursor, setNextCursor] = useState(null);
+  const [toast, setToast] = useState(null);
+  const [undoBatch, setUndoBatch] = useState([]);
+
   useEffect(() => {
-    let t = setTimeout(() => setLoading(false), 240);
-    return () => clearTimeout(t);
+    getNotificationsResult({ limit: 20 }).then((result) => { if (result.error) { setError(apiErrorMessage(result)); setLoading(false); return; } const data = result.data || {}; setItems((data.items || []).map(normalize)); setNextCursor(data.nextCursor); setEndOfList(!data.nextCursor); setLoading(false); }).catch(() => { setError("Unable to connect to the server."); setLoading(false); });
   }, []);
+
   useEffect(() => {
-    save(items);
-  }, [items]);
-  let prefs = { inApp: true, email: false, dailyNudge: true };
-  try {
-    prefs = { ...prefs, ...JSON.parse(localStorage.getItem("feel-preferences") || "{}") };
-  } catch {
-  }
-  let filtered = items.filter((n) => (filter !== "Unread" || n.unread) && (type === "All" || n.type === type) && (prefs.dailyNudge || n.type !== "nudge"));
-  let today = filtered.filter((n) => ["n1", "n2", "n3"].includes(n.id)), earlier = filtered.filter((n) => !["n1", "n2", "n3"].includes(n.id));
-  return /* @__PURE__ */ jsxDEV("div", { className: "feature-page notifications-page", children: [
-    /* @__PURE__ */ jsxDEV("div", { className: "section-heading", children: [
-      /* @__PURE__ */ jsxDEV("div", { children: [
-        /* @__PURE__ */ jsxDEV("span", { className: "eyebrow", children: "Your little corner" }, void 0, false, {
-          fileName: "<stdin>",
-          lineNumber: 4,
-          columnNumber: 794
-        }, this),
-        /* @__PURE__ */ jsxDEV("h1", { className: "serif", children: "Notifications" }, void 0, false, {
-          fileName: "<stdin>",
-          lineNumber: 4,
-          columnNumber: 845
-        }, this)
-      ] }, void 0, true, {
-        fileName: "<stdin>",
-        lineNumber: 4,
-        columnNumber: 789
-      }, this),
-      /* @__PURE__ */ jsxDEV("button", { className: "btn btn-soft", onClick: () => {
-        setItems((x) => x.map((n) => ({ ...n, unread: false })));
-        setTimeout(() => window.dispatchEvent(new Event("feel-notification-change")), 30);
-      }, children: [
-        /* @__PURE__ */ jsxDEV(CheckCheck, { size: 16 }, void 0, false, {
-          fileName: "<stdin>",
-          lineNumber: 4,
-          columnNumber: 1064
-        }, this),
-        " Mark all read"
-      ] }, void 0, true, {
-        fileName: "<stdin>",
-        lineNumber: 4,
-        columnNumber: 891
-      }, this)
-    ] }, void 0, true, {
-      fileName: "<stdin>",
-      lineNumber: 4,
-      columnNumber: 756
-    }, this),
-    /* @__PURE__ */ jsxDEV("div", { className: "notification-filters", children: [
-      /* @__PURE__ */ jsxDEV("div", { className: "filter-row", children: ["All", "Unread"].map((x) => /* @__PURE__ */ jsxDEV("button", { className: "filter-btn " + (filter === x ? "active" : ""), onClick: () => setFilter(x), children: x }, x, false, {
-        fileName: "<stdin>",
-        lineNumber: 4,
-        columnNumber: 1207
-      }, this)) }, void 0, false, {
-        fileName: "<stdin>",
-        lineNumber: 4,
-        columnNumber: 1154
-      }, this),
-      /* @__PURE__ */ jsxDEV("select", { className: "input type-filter", value: type, onChange: (e) => setType(e.target.value), "aria-label": "Filter by notification type", children: [
-        /* @__PURE__ */ jsxDEV("option", { children: "All" }, void 0, false, {
-          fileName: "<stdin>",
-          lineNumber: 4,
-          columnNumber: 1451
-        }, this),
-        Object.entries(labels).map(([key, name]) => /* @__PURE__ */ jsxDEV("option", { value: key, children: name }, key, false, {
-          fileName: "<stdin>",
-          lineNumber: 4,
-          columnNumber: 1513
-        }, this))
-      ] }, void 0, true, {
-        fileName: "<stdin>",
-        lineNumber: 4,
-        columnNumber: 1321
-      }, this)
-    ] }, void 0, true, {
-      fileName: "<stdin>",
-      lineNumber: 4,
-      columnNumber: 1116
-    }, this),
-    !prefs.inApp && /* @__PURE__ */ jsxDEV("div", { className: "preference-note", children: [
-      /* @__PURE__ */ jsxDEV(Settings, { size: 15 }, void 0, false, {
-        fileName: "<stdin>",
-        lineNumber: 4,
-        columnNumber: 1623
-      }, this),
-      " In-app notifications are turned off in your preferences."
-    ] }, void 0, true, {
-      fileName: "<stdin>",
-      lineNumber: 4,
-      columnNumber: 1590
-    }, this),
-    loading ? /* @__PURE__ */ jsxDEV("div", { className: "notify-skeletons", children: [0, 1, 2, 3].map((i) => /* @__PURE__ */ jsxDEV("div", { className: "notify-skeleton neu-raised" }, i, false, {
-      fileName: "<stdin>",
-      lineNumber: 4,
-      columnNumber: 1769
-    }, this)) }, void 0, false, {
-      fileName: "<stdin>",
-      lineNumber: 4,
-      columnNumber: 1717
-    }, this) : filtered.length === 0 ? /* @__PURE__ */ jsxDEV("div", { className: "notify-empty neu-raised", children: [
-      /* @__PURE__ */ jsxDEV("div", { className: "empty-icon", children: /* @__PURE__ */ jsxDEV(Bell, {}, void 0, false, {
-        fileName: "<stdin>",
-        lineNumber: 4,
-        columnNumber: 1920
-      }, this) }, void 0, false, {
-        fileName: "<stdin>",
-        lineNumber: 4,
-        columnNumber: 1892
-      }, this),
-      /* @__PURE__ */ jsxDEV("h2", { className: "serif", children: "All quiet here." }, void 0, false, {
-        fileName: "<stdin>",
-        lineNumber: 4,
-        columnNumber: 1933
-      }, this),
-      /* @__PURE__ */ jsxDEV("p", { className: "muted", children: "When someone reaches out, you\u2019ll find it here." }, void 0, false, {
-        fileName: "<stdin>",
-        lineNumber: 4,
-        columnNumber: 1975
-      }, this)
-    ] }, void 0, true, {
-      fileName: "<stdin>",
-      lineNumber: 4,
-      columnNumber: 1851
-    }, this) : /* @__PURE__ */ jsxDEV("div", { className: "notification-list", children: [["Today", today], ["Earlier", earlier]].map(([group, list]) => list.length > 0 && /* @__PURE__ */ jsxDEV("section", { children: [
-      /* @__PURE__ */ jsxDEV("div", { className: "notification-group", children: group }, void 0, false, {
-        fileName: "<stdin>",
-        lineNumber: 4,
-        columnNumber: 2183
-      }, this),
-      list.map((n) => /* @__PURE__ */ jsxDEV("button", { className: "notification-row neu-raised " + (n.unread ? "unread" : ""), onClick: () => {
-        setItems((x) => x.map((i) => i.id === n.id ? { ...i, unread: false } : i));
-        setTimeout(() => window.dispatchEvent(new Event("feel-notification-change")), 30);
-        nav(n.route);
-      }, children: [
-        /* @__PURE__ */ jsxDEV("span", { className: "notify-avatar", children: n.avatar || /* @__PURE__ */ jsxDEV(UserRound, { size: 18 }, void 0, false, {
-          fileName: "<stdin>",
-          lineNumber: 4,
-          columnNumber: 2538
-        }, this) }, void 0, false, {
-          fileName: "<stdin>",
-          lineNumber: 4,
-          columnNumber: 2495
-        }, this),
-        /* @__PURE__ */ jsxDEV(Glyph, { emotion: n.emotion }, void 0, false, {
-          fileName: "<stdin>",
-          lineNumber: 4,
-          columnNumber: 2568
-        }, this),
-        /* @__PURE__ */ jsxDEV("span", { className: "notification-copy", children: [
-          /* @__PURE__ */ jsxDEV("b", { children: n.title }, void 0, false, {
-            fileName: "<stdin>",
-            lineNumber: 4,
-            columnNumber: 2632
-          }, this),
-          /* @__PURE__ */ jsxDEV("span", { children: n.body }, void 0, false, {
-            fileName: "<stdin>",
-            lineNumber: 4,
-            columnNumber: 2648
-          }, this),
-          /* @__PURE__ */ jsxDEV("small", { children: [
-            n.time,
-            " ",
-            n.emailed && /* @__PURE__ */ jsxDEV("em", { children: [
-              /* @__PURE__ */ jsxDEV(Mail, { size: 12 }, void 0, false, {
-                fileName: "<stdin>",
-                lineNumber: 4,
-                columnNumber: 2701
-              }, this),
-              " Also sent by email"
-            ] }, void 0, true, {
-              fileName: "<stdin>",
-              lineNumber: 4,
-              columnNumber: 2697
-            }, this)
-          ] }, void 0, true, {
-            fileName: "<stdin>",
-            lineNumber: 4,
-            columnNumber: 2669
-          }, this)
-        ] }, void 0, true, {
-          fileName: "<stdin>",
-          lineNumber: 4,
-          columnNumber: 2596
-        }, this),
-        n.unread && /* @__PURE__ */ jsxDEV("i", { className: "unread-dot" }, void 0, false, {
-          fileName: "<stdin>",
-          lineNumber: 4,
-          columnNumber: 2769
-        }, this)
-      ] }, n.id, true, {
-        fileName: "<stdin>",
-        lineNumber: 4,
-        columnNumber: 2245
-      }, this))
-    ] }, group, true, {
-      fileName: "<stdin>",
-      lineNumber: 4,
-      columnNumber: 2162
-    }, this)) }, void 0, false, {
-      fileName: "<stdin>",
-      lineNumber: 4,
-      columnNumber: 2053
-    }, this)
-  ] }, void 0, true, {
-    fileName: "<stdin>",
-    lineNumber: 4,
-    columnNumber: 707
-  }, this);
+    if (!toast) return undefined;
+    const timer = setTimeout(() => { setToast(null); setUndoBatch([]); }, 6000);
+    return () => clearTimeout(timer);
+  }, [toast]);
+
+  const filtered = useMemo(() => items.filter((item) => {
+    const matchesFilter = filter === "all" || (filter === "unread" ? item.unread : item.kind === filter);
+    const search = query.trim().toLowerCase();
+    return matchesFilter && (!search || (item.sender + " " + item.title + " " + item.body).toLowerCase().includes(search));
+  }), [items, filter, query]);
+  const grouped = ["Today", "Yesterday", "Earlier"].map((group) => ({ group, items: filtered.filter((item) => item.group === group) })).filter((entry) => entry.items.length);
+  const visibleIds = filtered.map((item) => item.id);
+  const allVisibleSelected = visibleIds.length > 0 && visibleIds.every((id) => selectedIds.includes(id));
+  const notice = (message) => setToast({ message });
+  const markAll = async () => { const result = await apiRequest("/notifications/read-all", { method: "PATCH" }); if (result.error) return notice(result.error.message); setItems((current) => current.map((item) => ({ ...item, unread: false }))); setSelectedIds([]); window.dispatchEvent(new CustomEvent("feeltok-notifications-unread", { detail: { count: 0 } })); notice("All notifications marked as read."); };
+  const updateItem = async (next) => { const result = await updateNotification(next.id, next.unread ? "unread" : "read"); if (result.error) return notice(result.error.message); setItems((current) => current.map((entry) => entry.id === next.id ? next : entry)); window.dispatchEvent(new CustomEvent("feeltok-notifications-refresh")); };
+  const deleteSelected = async (ids) => {
+    const removed = items.filter((item) => ids.includes(item.id));
+    if (!removed.length) return;
+    const result = clearAllPending ? await clearNotifications() : await bulkNotifications(ids, "delete");
+    if (result.error) return notice(result.error.message);
+    setUndoBatch(removed);
+    setItems(items.filter((item) => !ids.includes(item.id)));
+    setSelectedIds([]);
+    setSelectionMode(false);
+    setDeleteIds(null);
+    setClearAllPending(false);
+    window.dispatchEvent(new CustomEvent("feeltok-notifications-refresh"));
+    setToast({ message: removed.length === 1 ? "Notification deleted." : removed.length + " notifications deleted.", undo: true });
+  };
+  const restore = async () => { const restored = []; for (const item of undoBatch) { const result = await restoreNotification(item.id); if (!result.error) restored.push(item); } if (!restored.length) return notice("Notification could not be restored."); setItems((current) => [...current, ...restored]); setUndoBatch([]); window.dispatchEvent(new CustomEvent("feeltok-notifications-refresh")); setToast({ message: "Notification restored." }); };
+  const toggleSelect = (id) => setSelectedIds((ids) => ids.includes(id) ? ids.filter((value) => value !== id) : [...ids, id]);
+  const selectAll = () => setSelectedIds(allVisibleSelected ? [] : visibleIds);
+  const bulkMark = async (unread) => { const result = await bulkNotifications(selectedIds, unread ? "unread" : "read"); if (result.error) return notice(result.error.message); setItems((current) => current.map((item) => selectedIds.includes(item.id) ? { ...item, unread } : item)); setSelectedIds([]); setSelectionMode(false); window.dispatchEvent(new CustomEvent("feeltok-notifications-refresh")); notice(unread ? "Selected notifications marked unread." : "Selected notifications marked read."); };
+  const retry = () => { setError(""); setLoading(true); getNotificationsResult({ limit: 20 }).then((result) => { if (result.error) { setError(apiErrorMessage(result)); setLoading(false); return; } const data = result.data || {}; setItems((data.items || []).map(normalize)); setNextCursor(data.nextCursor || null); setEndOfList(!data.nextCursor); setLoading(false); }).catch(() => { setError("Unable to connect to the server."); setLoading(false); }); };
+  const loadMore = () => { if (!nextCursor) return setEndOfList(true); setLoadingMore(true); getNotificationsResult({ limit: 20, cursor: nextCursor }).then((result) => { if (result.error) { setLoadingMore(false); return notice(apiErrorMessage(result)); } const data = result.data || {}; setItems((current) => [...current, ...(data.items || []).map(normalize)]); setNextCursor(data.nextCursor || null); setEndOfList(!data.nextCursor); setLoadingMore(false); }).catch(() => { setLoadingMore(false); notice("Unable to connect to the server."); }); };
+  const onRequest = async (id, action) => {
+    const result = await apiRequest("/notifications/" + encodeURIComponent(id) + "/request", { method: "POST", body: { action } });
+    if (result.error) return false;
+    setItems((current) => current.map((item) => item.id === id ? { ...item, unread: false } : item));
+    window.dispatchEvent(new CustomEvent("feeltok-notifications-refresh"));
+    window.dispatchEvent(new CustomEvent("feeltok-notifications-unread", { detail: { count: items.filter((item) => item.unread && item.id !== id).length } }));
+    return true;
+  };
+  const groupedContent = grouped.map(({ group, items: groupItems }) => h("section", { key: group }, h("div", { className: "fs-group-label" }, group), groupItems.map((item) => h(NotificationCard, { key: item.id, item, selected: selectedIds.includes(item.id), selectionMode, onSelect: toggleSelect, onUpdate: updateItem, onDelete: (ids) => { setClearAllPending(false); setDeleteIds(ids); }, onOpen: go, onSender: () => go("/profile"), onRequest }))));
+  const heading = h("div", { className: "fs-page-heading section-heading" }, h("div", null, h("span", { className: "eyebrow orange" }, "Your little corner"), h("h1", { className: "serif" }, "Notifications"), h("p", { className: "muted" }, "A calm place for the moments that find you.")), h("div", { className: "fs-heading-actions" }, h("button", { className: "btn btn-soft", type: "button", onClick: () => setSelectionMode((value) => !value) }, selectionMode ? h(X, { size: 16 }) : h(CheckCheck, { size: 16 }), selectionMode ? " Exit selection" : " Select"), h("button", { className: "btn btn-soft", type: "button", onClick: () => setMuteOpen(true) }, h(Clock, { size: 16 }), mute ? " Muted" : " Mute"), h("button", { className: "btn btn-soft", type: "button", onClick: markAll }, h(CheckCheck, { size: 16 }), " Mark all as read"), h("button", { className: "btn btn-plain fs-danger-outline", type: "button", onClick: () => { setClearAllPending(true); setDeleteIds(items.map((item) => item.id)); }, disabled: items.length === 0 }, h(Trash2, { size: 15 }), " Clear all")));
+  const tools = h("div", { className: "fs-notification-tools" }, h("div", { className: "fs-search-wrap" }, h(Search, { size: 16 }), h("input", { className: "input", value: query, onChange: (event) => setQuery(event.target.value), placeholder: "Search sender or notification", "aria-label": "Search sender or notification" })), h("span", { className: "fs-preview-note" }, query ? filtered.length + " matching notifications" : "Search works alongside the filters below."));
+  const filters = h("div", { className: "fs-filter-bar" }, FILTERS.map(([value, label]) => h("button", { className: "fs-filter-pill " + (filter === value ? "active" : ""), type: "button", key: value, onClick: () => setFilter(value) }, label)), h("span", { className: "fs-unread-summary" }, items.filter((item) => item.unread).length, " unread"));
+  const toolbar = selectionMode && h("div", { className: "fs-selection-toolbar", role: "toolbar", "aria-label": "Notification selection actions" }, h("label", { className: "fs-select-all" }, h("input", { type: "checkbox", checked: allVisibleSelected, onChange: selectAll, disabled: !visibleIds.length }), " Select all visible"), h("strong", null, selectedIds.length, " selected"), h("button", { className: "btn btn-soft", type: "button", disabled: !selectedIds.length, onClick: () => bulkMark(false) }, h(Check, { size: 14 }), " Read"), h("button", { className: "btn btn-soft", type: "button", disabled: !selectedIds.length, onClick: () => bulkMark(true) }, h(Bell, { size: 14 }), " Unread"), h("button", { className: "btn btn-plain fs-danger-outline", type: "button", disabled: !selectedIds.length, onClick: () => { setClearAllPending(false); setDeleteIds(selectedIds); } }, h(Trash2, { size: 14 }), " Delete"), h("button", { className: "text-link", type: "button", onClick: () => setSelectedIds([]) }, "Deselect all"));
+  const content = loading ? h("div", { className: "fs-notification-list" }, [0, 1, 2, 3].map((key) => h("div", { className: "fs-notification-skeleton neu-raised", key }))) : error ? h("div", { className: "fs-empty-card neu-raised" }, h("span", { className: "fs-empty-icon" }, h(X, { size: 22 })), h("div", null, h("h2", { className: "serif" }, "Notifications could not load."), h("p", { className: "muted" }, error), h("button", { className: "btn btn-soft", type: "button", onClick: retry }, "Try again"))) : grouped.length === 0 ? h(EmptyNotifications, { search: !!query, onClearFilter: filter === "all" && !query ? null : () => { setFilter("all"); setQuery(""); } }) : h("div", { className: "fs-notification-list" }, groupedContent);
+  const loadMoreArea = !loading && !error && h("div", { className: "fs-load-more" }, endOfList ? h("span", { className: "fs-preview-note" }, "You have reached the end of the notification list.") : h("button", { className: "btn btn-soft", type: "button", onClick: loadMore, disabled: loadingMore }, loadingMore ? "Checking for more…" : "Load more notifications"));
+  const deleteDialog = deleteIds && h(Dialog, { title: clearAllPending ? "Clear notifications?" : "Delete selected notifications?", danger: true, onClose: () => { setDeleteIds(null); setClearAllPending(false); } }, h("p", null, "Deleted notifications can be restored briefly using Undo."), h("div", { className: "fs-modal-actions" }, h("button", { className: "btn btn-soft", type: "button", onClick: () => { setDeleteIds(null); setClearAllPending(false); } }, "Keep notifications"), h("button", { className: "btn btn-danger", type: "button", onClick: () => deleteSelected(deleteIds) }, h(Trash2, { size: 15 }), " Delete")));
+  const muteDialog = muteOpen && h(MuteDialog, { mute, onClose: () => setMuteOpen(false), onChange: async (next) => { const ok = await updateMute(next); if (ok === false) return notice("Notification mute could not be saved."); setMuteOpen(false); notice(next ? "Notifications muted for " + next.label + "." : "Notifications unmuted."); } });
+  const toastNode = toast && h("div", { className: "fs-page-notice", role: "status" }, h("span", null, toast.message), toast.undo && h("button", { className: "fs-toast-action", type: "button", onClick: restore }, "Undo"));
+  return h("div", { className: "feature-page fs-page notifications-page" }, heading, tools, filters, toolbar, content, loadMoreArea, h("p", { className: "fs-footnote" }, h(Shield, { size: 14 }), " Notification data is private to your account and loaded with authenticated requests."), deleteDialog, muteDialog, toastNode);
 }
-export {
-  NotificationBell,
-  Notifications as default
-};
+
+export { NotificationBell };
+export default Notifications;

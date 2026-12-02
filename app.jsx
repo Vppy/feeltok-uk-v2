@@ -2,7 +2,7 @@ import { Fragment, jsxDEV } from "react/jsx-dev-runtime";
 import React, { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { Activity, ArrowLeft, ArrowRight, Bell, CalendarDays, Check, CheckCheck, ChevronDown, ChevronRight, Copy, Heart, Home, Image, Lock, Mail, MessageCircle, MoreHorizontal, Plus, Send, Settings, Shield, Smile, Star, Sun, User, Users, Wind, X, Eye, EyeOff, Gift, Link2, HandHeart, RotateCw, Trash2, Download, Sparkles } from "lucide-react";
-import { sendFeeling } from "./lib/api.ts";
+import { apiRequest, assetUrl, getAuthenticatedUserResult, sendFeeling } from "./lib/api.ts";
 import Mindfulness from "./components/mindfulness.jsx";
 import Calendar from "./components/calendar.jsx";
 import Notifications, { NotificationBell } from "./components/notifications.jsx";
@@ -10,6 +10,9 @@ import { AdminDashboard, AdminActivities } from "./components/admin.jsx";
 import SocialTimeline from "./components/timeline.jsx";
 import FeatureChat from "./components/chat-system.jsx";
 import SocialDashboard from "./components/social-dashboard.jsx";
+import ProfilePage from "./components/profile-page.jsx";
+import SettingsPage from "./components/settings-page.jsx";
+import Avatar from "./components/avatar.jsx";
 const emotions = [{ name: "Love", key: "love", icon: Heart, desc: "Let someone know they matter." }, { name: "Gratitude", key: "gratitude", icon: Sun, desc: "Notice the good, and say it." }, { name: "Apology", key: "apology", icon: Wind, desc: "Make room for a softer start." }, { name: "Appreciation", key: "appreciation", icon: Star, desc: "Celebrate the little things." }, { name: "Mindfulness", key: "mindfulness", icon: Sparkles, desc: "Pause, breathe, be here." }, { name: "Thank You", key: "thanks", icon: HandHeart, desc: "Send a little warmth back." }], nav = [["/dashboard", "Home", Home], ["/timeline", "Timeline", Activity], ["/chat", "Messages", MessageCircle], ["/mindfulness", "Mindfulness", Wind], ["/calendar", "Calendar", CalendarDays], ["/invite", "Invite a friend", Users], ["/profile", "My profile", User]];
 function go(p) {
   history.pushState({}, "", p);
@@ -65,13 +68,6 @@ function Card({ children, className = "", ...p }) {
     fileName: "<stdin>",
     lineNumber: 3,
     columnNumber: 686
-  }, this);
-}
-function Avatar({ name = "Maya Chen", large = false }) {
-  return /* @__PURE__ */ jsxDEV("span", { className: "avatar " + (large ? "large" : ""), "aria-label": name, children: name.split(" ").map((s) => s[0]).slice(0, 2).join("") }, void 0, false, {
-    fileName: "<stdin>",
-    lineNumber: 3,
-    columnNumber: 819
   }, this);
 }
 function Toast({ text, close }) {
@@ -141,7 +137,7 @@ function Landing() {
           e.preventDefault();
           go("/auth?join=1");
         }, children: [
-          "Request an invite ",
+          "Get started ",
           /* @__PURE__ */ jsxDEV(ArrowRight, { size: 15 }, void 0, false, {
             fileName: "<stdin>",
             lineNumber: 5,
@@ -194,7 +190,7 @@ function Landing() {
             columnNumber: 832
           }, this),
           /* @__PURE__ */ jsxDEV("div", { className: "hero-cta", children: [
-            /* @__PURE__ */ jsxDEV(Btn, { kind: "primary", icon: ArrowRight, onClick: () => go("/auth?join=1"), children: "Enter with invite code" }, void 0, false, {
+            /* @__PURE__ */ jsxDEV(Btn, { kind: "primary", icon: ArrowRight, onClick: () => go("/auth?join=1"), children: "Get started" }, void 0, false, {
               fileName: "<stdin>",
               lineNumber: 5,
               columnNumber: 947
@@ -216,11 +212,6 @@ function Landing() {
             lineNumber: 5,
             columnNumber: 921
           }, this),
-          /* @__PURE__ */ jsxDEV("div", { className: "hero-note", children: "A private, invite-only place to reconnect." }, void 0, false, {
-            fileName: "<stdin>",
-            lineNumber: 5,
-            columnNumber: 1130
-          }, this)
         ] }, void 0, true, {
           fileName: "<stdin>",
           lineNumber: 5,
@@ -533,7 +524,7 @@ function Landing() {
           lineNumber: 5,
           columnNumber: 4298
         }, this),
-        /* @__PURE__ */ jsxDEV(Btn, { kind: "primary", icon: ArrowRight, onClick: () => go("/auth?join=1"), children: "Request an invite" }, void 0, false, {
+        /* @__PURE__ */ jsxDEV(Btn, { kind: "primary", icon: ArrowRight, onClick: () => go("/auth?join=1"), children: "Get started" }, void 0, false, {
           fileName: "<stdin>",
           lineNumber: 5,
           columnNumber: 4363
@@ -615,7 +606,7 @@ function Ring({ value = "74" }) {
     columnNumber: 36
   }, this);
 }
-function Shell({ path, children }) {
+function Shell({ path, account, accountLoading, accountError, children }) {
   return /* @__PURE__ */ jsxDEV("div", { className: "shell", children: [
     /* @__PURE__ */ jsxDEV("aside", { className: "sidebar neu-raised", children: [
       /* @__PURE__ */ jsxDEV("div", { className: "side-brand", children: /* @__PURE__ */ jsxDEV(Brand, {}, void 0, false, {
@@ -661,7 +652,7 @@ function Shell({ path, children }) {
           lineNumber: 7,
           columnNumber: 438
         }, this),
-        /* @__PURE__ */ jsxDEV("a", { className: "side-link", href: "/profile", onClick: link, children: [
+        /* @__PURE__ */ jsxDEV("a", { className: "side-link", href: "/settings", onClick: link, children: [
           /* @__PURE__ */ jsxDEV(Settings, {}, void 0, false, {
             fileName: "<stdin>",
             lineNumber: 7,
@@ -674,13 +665,13 @@ function Shell({ path, children }) {
           columnNumber: 524
         }, this),
         /* @__PURE__ */ jsxDEV("div", { className: "row", style: { padding: "15px 10px 0", borderTop: "1px solid rgba(42,26,29,.08)", marginTop: 10 }, children: [
-          /* @__PURE__ */ jsxDEV(Avatar, {}, void 0, false, {
+          /* @__PURE__ */ jsxDEV(Avatar, { name: account?.name || "", image: account?.avatarUrl ? assetUrl(account.avatarUrl) : "" }, void 0, false, {
             fileName: "<stdin>",
             lineNumber: 7,
             columnNumber: 710
           }, this),
           /* @__PURE__ */ jsxDEV("span", { children: [
-            /* @__PURE__ */ jsxDEV("b", { style: { fontSize: 12 }, children: "Maya Chen" }, void 0, false, {
+            /* @__PURE__ */ jsxDEV("b", { style: { fontSize: 12 }, children: accountLoading ? "Loading…" : accountError ? "Account unavailable" : account?.name || "Sign in required" }, void 0, false, {
               fileName: "<stdin>",
               lineNumber: 7,
               columnNumber: 725
@@ -2350,12 +2341,45 @@ function Profile({ toast }) {
     columnNumber: 316
   }, this);
 }
-function Auth({ toast }) {
-  let [tab, setTab] = useState(new URLSearchParams(location.search).has("join") ? "join" : "login"), [step, setStep] = useState(1), [code, setCode] = useState(new URLSearchParams(location.search).get("invite") || ""), [valid, setValid] = useState(null), [show, setShow] = useState(false), [forgot, setForgot] = useState(false), [roles, setRoles] = useState(["Friend"]);
-  const check = () => {
-    let ok = /^[A-Za-z0-9-]{5,16}$/.test(code);
-    setValid(ok);
-    if (ok) setStep(2);
+function Auth({ toast, onAuthenticated }) {
+  let [tab, setTab] = useState(new URLSearchParams(location.search).has("join") ? "join" : "login"), [step, setStep] = useState(1), [show, setShow] = useState(false), [forgot, setForgot] = useState(false), [roles, setRoles] = useState(["Friend"]), [loginEmail, setLoginEmail] = useState(""), [loginPassword, setLoginPassword] = useState(""), [forgotEmail, setForgotEmail] = useState(""), [joinName, setJoinName] = useState(""), [joinStory, setJoinStory] = useState(""), [joinEmail, setJoinEmail] = useState(""), [joinPassword, setJoinPassword] = useState(""), [joinConfirmPassword, setJoinConfirmPassword] = useState(""), [joinPasswordVisible, setJoinPasswordVisible] = useState(false), [joinConfirmPasswordVisible, setJoinConfirmPasswordVisible] = useState(false), [authError, setAuthError] = useState("");
+  useEffect(() => {
+    setShow(false);
+    setJoinPasswordVisible(false);
+    setJoinConfirmPasswordVisible(false);
+  }, [tab, step, forgot]);
+  const login = async () => {
+    const email = loginEmail.trim().toLowerCase();
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email) || !loginPassword) return setAuthError("Enter your email address and password.");
+    const result = await apiRequest("/auth/login", { method: "POST", body: { email, password: loginPassword } });
+    if (result.error) return setAuthError(result.error.message);
+    onAuthenticated?.(result.data?.user);
+    setAuthError("");
+    go("/dashboard");
+    toast("Welcome back.");
+  };
+  const register = async () => {
+    const email = joinEmail.trim().toLowerCase();
+    if (!joinName.trim()) return setAuthError("Enter your name to continue.");
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return setAuthError("Enter a valid email address.");
+    if (joinPassword.length < 8) return setAuthError("Use at least 8 characters for your password.");
+    if (joinPassword !== joinConfirmPassword) return setAuthError("The passwords do not match.");
+    const result = await apiRequest("/auth/register", { method: "POST", body: { name: joinName.trim(), story: joinStory, email, password: joinPassword } });
+    if (result.error) return setAuthError(result.error.message);
+    onAuthenticated?.(result.data?.user);
+    setAuthError("");
+    go("/dashboard");
+    toast("You’re in. Welcome to FeelTok.");
+  };
+  const requestReset = async () => {
+    const result = await apiRequest("/auth/forgot-password", { method: "POST", body: { email: forgotEmail } });
+    toast(result.error ? result.error.message : "If there’s an account, a reset link is on its way.");
+  };
+  const continueRegistration = () => {
+    if (!joinName.trim()) return setAuthError("Enter your name to continue.");
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(joinEmail.trim())) return setAuthError("Enter a valid email address.");
+    setAuthError("");
+    setStep(2);
   };
   return /* @__PURE__ */ jsxDEV("div", { className: "auth-wrap", children: [
     /* @__PURE__ */ jsxDEV(Orb, { className: "auth-scene" }, void 0, false, {
@@ -2401,6 +2425,11 @@ function Auth({ toast }) {
         lineNumber: 14,
         columnNumber: 858
       }, this),
+      authError && /* @__PURE__ */ jsxDEV("p", { className: "small", role: "alert", style: { color: "var(--orange)", marginTop: 12 }, children: authError }, void 0, false, {
+        fileName: "<stdin>",
+        lineNumber: 14,
+        columnNumber: 1060
+      }, this),
       forgot ? /* @__PURE__ */ jsxDEV("div", { className: "auth-fields", children: [
         /* @__PURE__ */ jsxDEV("div", { className: "field", children: [
           /* @__PURE__ */ jsxDEV("label", { children: "Email" }, void 0, false, {
@@ -2408,7 +2437,7 @@ function Auth({ toast }) {
             lineNumber: 14,
             columnNumber: 1159
           }, this),
-          /* @__PURE__ */ jsxDEV("input", { className: "input", type: "email", placeholder: "you@example.com" }, void 0, false, {
+          /* @__PURE__ */ jsxDEV("input", { className: "input", type: "email", placeholder: "you@example.com", value: forgotEmail, onChange: (event) => setForgotEmail(event.target.value) }, void 0, false, {
             fileName: "<stdin>",
             lineNumber: 14,
             columnNumber: 1179
@@ -2418,7 +2447,7 @@ function Auth({ toast }) {
           lineNumber: 14,
           columnNumber: 1136
         }, this),
-        /* @__PURE__ */ jsxDEV(Btn, { kind: "primary", onClick: () => toast("If there\u2019s an account, a reset link is on its way."), children: "Send reset link" }, void 0, false, {
+        /* @__PURE__ */ jsxDEV(Btn, { kind: "primary", onClick: requestReset, children: "Send reset link" }, void 0, false, {
           fileName: "<stdin>",
           lineNumber: 14,
           columnNumber: 1254
@@ -2439,7 +2468,7 @@ function Auth({ toast }) {
             lineNumber: 14,
             columnNumber: 1549
           }, this),
-          /* @__PURE__ */ jsxDEV("input", { className: "input", id: "loginEmail", type: "email", placeholder: "you@example.com" }, void 0, false, {
+          /* @__PURE__ */ jsxDEV("input", { className: "input", id: "loginEmail", type: "email", placeholder: "you@example.com", value: loginEmail, onChange: (event) => { setLoginEmail(event.target.value); setAuthError(""); } }, void 0, false, {
             fileName: "<stdin>",
             lineNumber: 14,
             columnNumber: 1590
@@ -2456,12 +2485,12 @@ function Auth({ toast }) {
             columnNumber: 1704
           }, this),
           /* @__PURE__ */ jsxDEV("div", { style: { position: "relative" }, children: [
-            /* @__PURE__ */ jsxDEV("input", { className: "input", id: "loginPass", type: show ? "text" : "password", placeholder: "Your password" }, void 0, false, {
+            /* @__PURE__ */ jsxDEV("input", { className: "input", id: "loginPass", type: show ? "text" : "password", placeholder: "Your password", value: loginPassword, onChange: (event) => { setLoginPassword(event.target.value); setAuthError(""); } }, void 0, false, {
               fileName: "<stdin>",
               lineNumber: 14,
               columnNumber: 1782
             }, this),
-            /* @__PURE__ */ jsxDEV("button", { className: "icon-btn", style: { position: "absolute", right: 5, top: 4, boxShadow: "none" }, "aria-label": "Show or hide password", onClick: () => setShow(!show), children: show ? /* @__PURE__ */ jsxDEV(EyeOff, { size: 17 }, void 0, false, {
+            /* @__PURE__ */ jsxDEV("button", { type: "button", className: "icon-btn", style: { position: "absolute", right: 5, top: 4, boxShadow: "none" }, "aria-label": show ? "Hide password" : "Show password", "aria-pressed": show, onMouseDown: (event) => event.preventDefault(), onClick: () => setShow(!show), children: show ? /* @__PURE__ */ jsxDEV(EyeOff, { size: 17 }, void 0, false, {
               fileName: "<stdin>",
               lineNumber: 14,
               columnNumber: 2041
@@ -2489,10 +2518,7 @@ function Auth({ toast }) {
           lineNumber: 14,
           columnNumber: 2099
         }, this),
-        /* @__PURE__ */ jsxDEV(Btn, { kind: "primary", onClick: () => {
-          go("/dashboard");
-          toast("Welcome back, Maya");
-        }, children: [
+        /* @__PURE__ */ jsxDEV(Btn, { kind: "primary", onClick: login, children: [
           "Login ",
           /* @__PURE__ */ jsxDEV(ArrowRight, { size: 16 }, void 0, false, {
             fileName: "<stdin>",
@@ -2509,7 +2535,7 @@ function Auth({ toast }) {
         lineNumber: 14,
         columnNumber: 1474
       }, this) : /* @__PURE__ */ jsxDEV(Fragment, { children: [
-        /* @__PURE__ */ jsxDEV("div", { className: "stepper", children: [1, 2, 3].map((i) => /* @__PURE__ */ jsxDEV("i", { className: step >= i ? "active" : "" }, i, false, {
+        /* @__PURE__ */ jsxDEV("div", { className: "stepper", children: [1, 2].map((i) => /* @__PURE__ */ jsxDEV("i", { className: step >= i ? "active" : "" }, i, false, {
           fileName: "<stdin>",
           lineNumber: 14,
           columnNumber: 2389
@@ -2520,66 +2546,12 @@ function Auth({ toast }) {
         }, this),
         step === 1 ? /* @__PURE__ */ jsxDEV("div", { className: "auth-fields", children: [
           /* @__PURE__ */ jsxDEV("div", { className: "field", children: [
-            /* @__PURE__ */ jsxDEV("label", { htmlFor: "inviteCode", children: "Your invite code" }, void 0, false, {
-              fileName: "<stdin>",
-              lineNumber: 14,
-              columnNumber: 2503
-            }, this),
-            /* @__PURE__ */ jsxDEV("input", { id: "inviteCode", className: "input", value: code, onChange: (e) => {
-              setCode(e.target.value);
-              setValid(null);
-            }, placeholder: "e.g. FEEL-7K2M", "aria-describedby": "codeStatus" }, void 0, false, {
-              fileName: "<stdin>",
-              lineNumber: 14,
-              columnNumber: 2555
-            }, this),
-            valid !== null && /* @__PURE__ */ jsxDEV("span", { id: "codeStatus", role: "status", className: "small", style: { color: valid ? "#344b36" : "var(--orange)" }, children: valid ? "That invite is ready for you." : "That code doesn\u2019t look quite right yet." }, void 0, false, {
-              fileName: "<stdin>",
-              lineNumber: 14,
-              columnNumber: 2739
-            }, this)
-          ] }, void 0, true, {
-            fileName: "<stdin>",
-            lineNumber: 14,
-            columnNumber: 2480
-          }, this),
-          /* @__PURE__ */ jsxDEV(Btn, { kind: "primary", onClick: check, children: [
-            "Continue with invite ",
-            /* @__PURE__ */ jsxDEV(ArrowRight, { size: 16 }, void 0, false, {
-              fileName: "<stdin>",
-              lineNumber: 14,
-              columnNumber: 2993
-            }, this)
-          ] }, void 0, true, {
-            fileName: "<stdin>",
-            lineNumber: 14,
-            columnNumber: 2936
-          }, this),
-          /* @__PURE__ */ jsxDEV(Btn, { onClick: () => {
-            setValid(null);
-            setStep(2);
-          }, children: "Continue without invite" }, void 0, false, {
-            fileName: "<stdin>",
-            lineNumber: 14,
-            columnNumber: 3022
-          }, this),
-          /* @__PURE__ */ jsxDEV("span", { className: "small muted", children: "An invite code is optional." }, void 0, false, {
-            fileName: "<stdin>",
-            lineNumber: 14,
-            columnNumber: 3098
-          }, this)
-        ] }, void 0, true, {
-          fileName: "<stdin>",
-          lineNumber: 14,
-          columnNumber: 2451
-        }, this) : step === 2 ? /* @__PURE__ */ jsxDEV("div", { className: "auth-fields", children: [
-          /* @__PURE__ */ jsxDEV("div", { className: "field", children: [
             /* @__PURE__ */ jsxDEV("label", { htmlFor: "joinName", children: "What should we call you?" }, void 0, false, {
               fileName: "<stdin>",
               lineNumber: 14,
               columnNumber: 3230
             }, this),
-            /* @__PURE__ */ jsxDEV("input", { id: "joinName", className: "input", placeholder: "Your name" }, void 0, false, {
+            /* @__PURE__ */ jsxDEV("input", { id: "joinName", className: "input", placeholder: "Your name", value: joinName, onChange: (event) => { setJoinName(event.target.value); setAuthError(""); } }, void 0, false, {
               fileName: "<stdin>",
               lineNumber: 14,
               columnNumber: 3288
@@ -2595,7 +2567,7 @@ function Auth({ toast }) {
               lineNumber: 14,
               columnNumber: 3381
             }, this),
-            /* @__PURE__ */ jsxDEV("textarea", { id: "myStory", className: "input", maxLength: "180", placeholder: "My Story (optional)" }, void 0, false, {
+            /* @__PURE__ */ jsxDEV("textarea", { id: "myStory", className: "input", maxLength: "180", placeholder: "My Story (optional)", value: joinStory, onChange: (event) => setJoinStory(event.target.value) }, void 0, false, {
               fileName: "<stdin>",
               lineNumber: 14,
               columnNumber: 3430
@@ -2631,7 +2603,7 @@ function Auth({ toast }) {
               lineNumber: 14,
               columnNumber: 3917
             }, this),
-            /* @__PURE__ */ jsxDEV("input", { id: "joinEmail", type: "email", className: "input", placeholder: "you@example.com" }, void 0, false, {
+            /* @__PURE__ */ jsxDEV("input", { id: "joinEmail", type: "email", className: "input", placeholder: "you@example.com", value: joinEmail, onChange: (event) => { setJoinEmail(event.target.value); setAuthError(""); } }, void 0, false, {
               fileName: "<stdin>",
               lineNumber: 14,
               columnNumber: 3957
@@ -2654,7 +2626,7 @@ function Auth({ toast }) {
               lineNumber: 14,
               columnNumber: 4068
             }, this),
-            /* @__PURE__ */ jsxDEV(Btn, { kind: "primary", onClick: () => setStep(3), children: [
+            /* @__PURE__ */ jsxDEV(Btn, { kind: "primary", onClick: continueRegistration, children: [
               "Next ",
               /* @__PURE__ */ jsxDEV(ArrowRight, { size: 15 }, void 0, false, {
                 fileName: "<stdin>",
@@ -2682,20 +2654,27 @@ function Auth({ toast }) {
               lineNumber: 14,
               columnNumber: 4275
             }, this),
-            /* @__PURE__ */ jsxDEV("input", { className: "input", id: "newPassword", type: "password", placeholder: "At least 8 characters" }, void 0, false, {
-              fileName: "<stdin>",
-              lineNumber: 14,
-              columnNumber: 4329
-            }, this)
+            /* @__PURE__ */ jsxDEV("div", { style: { position: "relative" }, children: [
+              /* @__PURE__ */ jsxDEV("input", { className: "input", id: "newPassword", type: joinPasswordVisible ? "text" : "password", placeholder: "At least 8 characters", value: joinPassword, onChange: (event) => { setJoinPassword(event.target.value); setAuthError(""); } }, void 0, false, {
+                fileName: "<stdin>",
+                lineNumber: 14,
+                columnNumber: 4329
+              }, this),
+              /* @__PURE__ */ jsxDEV("button", { type: "button", className: "icon-btn", style: { position: "absolute", right: 5, top: 4, boxShadow: "none" }, "aria-label": joinPasswordVisible ? "Hide password" : "Show password", "aria-pressed": joinPasswordVisible, onMouseDown: (event) => event.preventDefault(), onClick: () => setJoinPasswordVisible(!joinPasswordVisible), children: joinPasswordVisible ? /* @__PURE__ */ jsxDEV(EyeOff, { size: 17 }, void 0, false, void 0, this) : /* @__PURE__ */ jsxDEV(Eye, { size: 17 }, void 0, false, void 0, this) }, void 0, false, void 0, this)
+            ] }, void 0, true, void 0, this)
           ] }, void 0, true, {
             fileName: "<stdin>",
             lineNumber: 14,
             columnNumber: 4252
           }, this),
-          /* @__PURE__ */ jsxDEV(Btn, { kind: "primary", onClick: () => {
-            toast("You\u2019re in. Welcome to FeelTok.");
-            go("/dashboard");
-          }, children: [
+          /* @__PURE__ */ jsxDEV("div", { className: "field", children: [
+            /* @__PURE__ */ jsxDEV("label", { htmlFor: "confirmPassword", children: "Confirm your password" }, void 0, false, void 0, this),
+            /* @__PURE__ */ jsxDEV("div", { style: { position: "relative" }, children: [
+              /* @__PURE__ */ jsxDEV("input", { className: "input", id: "confirmPassword", type: joinConfirmPasswordVisible ? "text" : "password", placeholder: "Repeat your password", value: joinConfirmPassword, onChange: (event) => { setJoinConfirmPassword(event.target.value); setAuthError(""); } }, void 0, false, void 0, this),
+              /* @__PURE__ */ jsxDEV("button", { type: "button", className: "icon-btn", style: { position: "absolute", right: 5, top: 4, boxShadow: "none" }, "aria-label": joinConfirmPasswordVisible ? "Hide confirm password" : "Show confirm password", "aria-pressed": joinConfirmPasswordVisible, onMouseDown: (event) => event.preventDefault(), onClick: () => setJoinConfirmPasswordVisible(!joinConfirmPasswordVisible), children: joinConfirmPasswordVisible ? /* @__PURE__ */ jsxDEV(EyeOff, { size: 17 }, void 0, false, void 0, this) : /* @__PURE__ */ jsxDEV(Eye, { size: 17 }, void 0, false, void 0, this) }, void 0, false, void 0, this)
+            ] }, void 0, true, void 0, this)
+          ] }, void 0, true, void 0, this),
+          /* @__PURE__ */ jsxDEV(Btn, { kind: "primary", onClick: register, children: [
             "Join FeelTok ",
             /* @__PURE__ */ jsxDEV(Sparkles, { size: 16 }, void 0, false, {
               fileName: "<stdin>",
@@ -2707,7 +2686,7 @@ function Auth({ toast }) {
             lineNumber: 14,
             columnNumber: 4430
           }, this),
-          /* @__PURE__ */ jsxDEV("button", { className: "filter-btn", onClick: () => setStep(2), children: "Back to your story" }, void 0, false, {
+          /* @__PURE__ */ jsxDEV("button", { className: "filter-btn", onClick: () => setStep(1), children: "Back to your details" }, void 0, false, {
             fileName: "<stdin>",
             lineNumber: 14,
             columnNumber: 4563
@@ -2734,8 +2713,24 @@ function Auth({ toast }) {
   }, this);
 }
 function App() {
-  let [path, setPath] = useState(location.pathname.replace(/\/+$/, "") || "/"), [toastText, setToastText] = useState("");
+  let [path, setPath] = useState(location.pathname.replace(/\/+$/, "") || "/"), [toastText, setToastText] = useState(""), [account, setAccount] = useState(null), [accountLoading, setAccountLoading] = useState(true), [accountError, setAccountError] = useState("");
   let toast = (x) => setToastText(x);
+  const updateAccount = (user) => { setAccount(user || null); setAccountLoading(false); setAccountError(""); };
+  const clearAccount = () => { setAccount(null); setAccountLoading(false); setAccountError(""); };
+  useEffect(() => {
+    if (["/", "/index.html", "/auth"].includes(path)) { clearAccount(); return undefined; }
+    let active = true;
+    getAuthenticatedUserResult().then((result) => {
+      if (!active) return;
+      if (result.error) {
+        clearAccount();
+        if (!["AUTH_REQUIRED", "SESSION_EXPIRED", "SESSION_REVOKED", "AUTH_INVALID"].includes(result.error.code)) setAccountError(result.error.message || "Account information is unavailable.");
+        return;
+      }
+      updateAccount(result.data?.user || null);
+    }).catch(() => { if (!active) return; clearAccount(); setAccountError("Unable to load account information."); });
+    return () => { active = false; };
+  }, [path]);
   useEffect(() => {
     let f = () => setPath(location.pathname.replace(/\/+$/, "") || "/");
     addEventListener("popstate", f);
@@ -2758,7 +2753,7 @@ function App() {
     columnNumber: 352
   }, this);
   if (path === "/auth") return /* @__PURE__ */ jsxDEV("div", { className: "app", children: [
-    /* @__PURE__ */ jsxDEV(Auth, { toast }, void 0, false, {
+    /* @__PURE__ */ jsxDEV(Auth, { toast, onAuthenticated: updateAccount }, void 0, false, {
       fileName: "<stdin>",
       lineNumber: 15,
       columnNumber: 503
@@ -2798,10 +2793,14 @@ function App() {
     fileName: "<stdin>",
     lineNumber: 15,
     columnNumber: 868
-  }, this) : path === "/profile" ? /* @__PURE__ */ jsxDEV(Profile, { toast }, void 0, false, {
+  }, this) : path === "/profile" ? /* @__PURE__ */ jsxDEV(ProfilePage, { onAccountChange: updateAccount }, void 0, false, {
     fileName: "<stdin>",
     lineNumber: 15,
     columnNumber: 910
+  }, this) : path === "/settings" ? /* @__PURE__ */ jsxDEV(SettingsPage, { onAccountChange: updateAccount, onLogout: clearAccount }, void 0, false, {
+    fileName: "<stdin>",
+    lineNumber: 15,
+    columnNumber: 933
   }, this) : path === "/mindfulness" ? /* @__PURE__ */ jsxDEV(Mindfulness, { toast }, void 0, false, {
     fileName: "<stdin>",
     lineNumber: 15,
@@ -2820,7 +2819,7 @@ function App() {
     columnNumber: 1058
   }, this);
   return /* @__PURE__ */ jsxDEV("div", { className: "app", children: [
-    /* @__PURE__ */ jsxDEV(Shell, { path, children: content }, void 0, false, {
+    /* @__PURE__ */ jsxDEV(Shell, { path, account, accountLoading, accountError, children: content }, void 0, false, {
       fileName: "<stdin>",
       lineNumber: 15,
       columnNumber: 1113
