@@ -7,7 +7,7 @@ import Mindfulness from "./components/mindfulness.jsx";
 import Calendar from "./components/calendar.jsx";
 import Notifications, { NotificationBell } from "./components/notifications.jsx";
 import { AdminDashboard, AdminActivities } from "./components/admin.jsx";
-import SocialTimeline from "./components/timeline.jsx";
+import SocialTimeline from "./components/timeline.jsx?friend-selector-v3";
 import FeatureChat from "./components/chat-system.jsx";
 import SocialDashboard from "./components/social-dashboard.jsx";
 import ProfilePage from "./components/profile-page.jsx";

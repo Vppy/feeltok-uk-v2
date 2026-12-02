@@ -36,7 +36,7 @@ test("CSRF is issued for the browser and required for mutation requests", async 
 
 test("database-backed routes fail explicitly instead of returning mock data", async () => {
   await withServer(async (base) => {
-    for (const path of ["/api/users/me", "/api/users/search?query=al", "/api/activities", "/api/activities/stats"]) {
+    for (const path of ["/api/users/me", "/api/users/search?query=al", "/api/moods/today", "/api/activities", "/api/activities/stats", "/api/chats", "/api/chats/000000000000000000000000/messages/000000000000000000000000/pin"]) {
       const response = await fetch(base + path);
       assert.equal(response.status, 503, path + " should require MongoDB");
       assert.equal((await response.json()).error.code, "DATABASE_UNAVAILABLE", path + " should not return mock data");

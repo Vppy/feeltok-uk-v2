@@ -5,7 +5,7 @@ const User = require("../../models/User");
 const { requireDatabase } = require("../config/db");
 const { authenticate } = require("../middleware/auth");
 const { objectId, pagination, requireString, validationError, dateValue, plainObject, enumValue } = require("../middleware/validation");
-const { canInteract } = require("../services/privacy");
+const { areFriends, canInteract, friendshipBetween, isBlocked } = require("../services/privacy");
 const { createNotification } = require("../services/notifications");
 const { assertOwnedAttachment } = require("../services/image-storage");
 
@@ -17,12 +17,70 @@ function participant(chat, userId) {
   return chat.participants.some((id) => String(id._id || id) === String(userId));
 }
 
-function messagePayload(message) {
-  return { id: message._id, chat: message.chat, clientId: message.clientId, sender: message.sender, body: message.deletedAt ? "This message was deleted." : message.body, emotion: message.emotion, attachment: message.deletedAt ? null : message.attachment, replyTo: message.replyTo, forwardedFrom: message.forwardedFrom, editedAt: message.editedAt, deletedAt: message.deletedAt, reactions: message.reactions || [], deliveredAt: message.deliveredAt, readBy: message.readBy, createdAt: message.createdAt };
+function messagePayload(message, pin = null) {
+  return { id: message._id, chat: message.chat, clientId: message.clientId, sender: message.sender, body: message.deletedAt ? "This message was deleted." : message.body, emotion: message.emotion, attachment: message.deletedAt ? null : message.attachment, replyTo: message.replyTo, forwardedFrom: message.forwardedFrom, editedAt: message.editedAt, deletedAt: message.deletedAt, reactions: message.reactions || [], deliveredAt: message.deliveredAt, readBy: message.readBy, createdAt: message.createdAt, pinned: Boolean(pin), pinnedAt: pin?.pinnedAt || null };
+}
+
+async function pinnedMessagesPayload(chat) {
+  const refs = Array.isArray(chat?.pinnedMessages) ? chat.pinnedMessages : [];
+  if (!refs.length) return [];
+  const ids = refs.map((ref) => ref.message);
+  const rows = await Message.find({ _id: { $in: ids }, chat: chat._id, deletedAt: null }).sort({ createdAt: -1 }).populate("sender", "name avatarUrl").populate({ path: "replyTo", select: "body sender deletedAt", populate: { path: "sender", select: "name avatarUrl" } }).lean();
+  const byId = new Map(rows.map((row) => [String(row._id), row]));
+  return refs.map((ref) => {
+    const message = byId.get(String(ref.message));
+    if (!message) return null;
+    return { message: messagePayload(message, ref), pinnedAt: ref.pinnedAt, pinnedBy: ref.pinnedBy };
+  }).filter(Boolean).sort((a, b) => new Date(b.pinnedAt || 0) - new Date(a.pinnedAt || 0));
 }
 
 function escapeRegExp(value) {
   return String(value).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function activeMute(settings, now = new Date()) {
+  if (!settings?.muted) return false;
+  return !settings.mutedUntil || new Date(settings.mutedUntil) > now;
+}
+
+function settingsPayload(settings) {
+  const muted = activeMute(settings);
+  return {
+    pinned: Boolean(settings?.pinned),
+    archived: Boolean(settings?.archived),
+    muted,
+    mutedUntil: muted ? settings?.mutedUntil || null : null,
+    muteLabel: muted ? settings?.muteLabel || "always" : null
+  };
+}
+
+async function relationshipPayload(viewer, target) {
+  if (!target) return null;
+  const friendship = await friendshipBetween(viewer._id, target._id);
+  const blockedByMe = isBlocked(viewer, target._id);
+  const blockedByThem = isBlocked(target, viewer._id);
+  const status = friendship?.status === "accepted"
+    ? "friends"
+    : friendship?.status === "pending"
+      ? String(friendship.requestedBy) === String(viewer._id) ? "pending-sent" : "pending-received"
+      : "none";
+  const requestAllowed = status === "none" && !blockedByMe && !blockedByThem && target.privacy?.whoCanSendFriendRequests !== "no-one" && (target.privacy?.whoCanSendFriendRequests !== "friends-of-friends" || await areFriends(viewer._id, target._id));
+  return { status, blockedByMe, blockedByThem, requestAllowed };
+}
+
+async function privateInteractionAllowed(chat, user) {
+  if (chat.group) return true;
+  const otherId = chat.participants.find((id) => String(id._id || id) !== String(user._id));
+  if (!otherId) return false;
+  const [actor, other] = await Promise.all([
+    User.findById(user._id).select("blockedUsers").lean(),
+    User.findById(otherId).select("blockedUsers").lean()
+  ]);
+  return Boolean(actor && other) && !isBlocked(actor, otherId) && !isBlocked(other, user._id);
+}
+
+function chatAccessError(res, code = "INTERACTION_NOT_ALLOWED") {
+  return res.status(403).json({ error: { code, message: "This interaction is no longer available." } });
 }
 
 async function hasOtherSocket(io, room, userId) {
@@ -31,10 +89,31 @@ async function hasOtherSocket(io, room, userId) {
   return sockets.some((socket) => String(socket.data?.user?._id || socket.data?.user?.id) !== String(userId));
 }
 
+async function emitConversationUpdate(io, chat, message) {
+  if (!io || !chat?.participants?.length || !message) return;
+  const updates = await Promise.all(chat.participants.map(async (userId) => ({
+    userId: String(userId),
+    unreadCount: await Message.countDocuments({ chat: chat._id, sender: { $ne: userId }, "readBy.user": { $ne: userId } })
+  })));
+  for (const update of updates) {
+    io.to("user:" + update.userId).emit("conversation:updated", {
+      chat: chat._id,
+      chatId: chat._id,
+      message,
+      lastMessage: message,
+      lastMessageAt: message.createdAt,
+      unreadCount: update.unreadCount
+    });
+  }
+}
+
 router.use(requireDatabase, authenticate);
 
 router.get("/", async (req, res) => {
   const chats = await Chat.find({ participants: req.auth.user._id }).sort({ lastMessageAt: -1, updatedAt: -1 }).populate("participants", "name avatarUrl status").lean();
+  const directIds = [...new Set(chats.filter((chat) => !chat.group).flatMap((chat) => chat.participants.filter((person) => String(person._id) !== String(req.auth.user._id)).map((person) => String(person._id))))];
+  const directUsers = directIds.length ? await User.find({ _id: { $in: directIds } }).select("privacy blockedUsers").lean() : [];
+  const directById = new Map(directUsers.map((user) => [String(user._id), user]));
   await Promise.all(chats.map(async (chat) => {
     const [lastMessage, unreadCount] = await Promise.all([
       Message.findOne({ chat: chat._id }).sort({ createdAt: -1 }).populate("sender", "name avatarUrl").lean(),
@@ -43,7 +122,9 @@ router.get("/", async (req, res) => {
     chat.lastMessage = lastMessage ? messagePayload(lastMessage) : null;
     chat.unreadCount = unreadCount;
     const ownSettings = chat.settings?.find((row) => String(row.user) === String(req.auth.user._id));
-    chat.mySettings = ownSettings ? { pinned: ownSettings.pinned, archived: ownSettings.archived, muted: ownSettings.muted } : { pinned: false, archived: false, muted: false };
+    chat.mySettings = settingsPayload(ownSettings);
+    const other = chat.group ? null : directById.get(String(chat.participants.find((person) => String(person._id) !== String(req.auth.user._id))?._id));
+    chat.relationship = chat.group ? null : await relationshipPayload(req.auth.user, other);
     delete chat.settings;
   }));
   res.json({ data: { chats } });
@@ -68,17 +149,28 @@ router.patch("/:id/settings", async (req, res) => {
   if (!chat || !participant(chat, req.auth.user._id)) return res.status(404).json({ error: { code: "CHAT_NOT_FOUND", message: "Chat not found." } });
   const body = plainObject(req.body || {}, "Conversation settings");
   const allowed = ["pinned", "archived", "muted"];
-  if (!Object.keys(body).length || Object.keys(body).some((key) => !allowed.includes(key) || typeof body[key] !== "boolean")) throw validationError("Set one or more valid conversation settings.");
+  const muteDurations = ["8h", "1w", "always"];
+  const keys = Object.keys(body);
+  if (!keys.length || keys.some((key) => key !== "muteDuration" && !allowed.includes(key))) throw validationError("Set one or more valid conversation settings.");
+  if (body.muteDuration !== undefined && (!muteDurations.includes(body.muteDuration) || body.muted !== true)) throw validationError("Mute duration is invalid.");
+  if (keys.some((key) => key !== "muteDuration" && typeof body[key] !== "boolean")) throw validationError("Conversation settings must be true or false.");
   let settings = chat.settings.find((row) => String(row.user) === String(req.auth.user._id));
   if (!settings) { chat.settings.push({ user: req.auth.user._id }); settings = chat.settings[chat.settings.length - 1]; }
   for (const key of allowed) if (body[key] !== undefined) settings[key] = body[key];
+  if (body.muted === false) { settings.mutedUntil = null; settings.muteLabel = null; }
+  if (body.muted === true) {
+    const duration = body.muteDuration || settings.muteLabel || "always";
+    settings.muteLabel = duration;
+    settings.mutedUntil = duration === "8h" ? new Date(Date.now() + 8 * 60 * 60 * 1000) : duration === "1w" ? new Date(Date.now() + 7 * 24 * 60 * 60 * 1000) : null;
+  }
   await chat.save();
-  res.json({ data: { chatId: chat._id, settings: { pinned: settings.pinned, archived: settings.archived, muted: settings.muted } } });
+  res.json({ data: { chatId: chat._id, settings: settingsPayload(settings) } });
 });
 
 router.get("/:id/messages", async (req, res) => {
   const chat = await Chat.findById(objectId(req.params.id, "Chat id"));
   if (!chat || !participant(chat, req.auth.user._id)) return res.status(404).json({ error: { code: "CHAT_NOT_FOUND", message: "Chat not found." } });
+  if (!(await privateInteractionAllowed(chat, req.auth.user))) return chatAccessError(res);
   const { limit, cursor } = pagination(req.query);
   const query = { chat: chat._id };
   if (cursor) query.createdAt = { $lt: dateValue(cursor, "Cursor") };
@@ -86,12 +178,15 @@ router.get("/:id/messages", async (req, res) => {
   const rows = await Message.find(query).sort({ createdAt: -1 }).limit(limit + 1).populate("sender", "name avatarUrl").populate({ path: "replyTo", select: "body sender deletedAt", populate: { path: "sender", select: "name avatarUrl" } }).lean();
   const hasMore = rows.length > limit;
   const items = rows.slice(0, limit);
-  res.json({ data: { items: items.reverse().map(messagePayload), nextCursor: hasMore ? rows[limit - 1].createdAt.toISOString() : null } });
+  const pinnedMessages = await pinnedMessagesPayload(chat);
+  const pinsById = new Map(pinnedMessages.map((pin) => [String(pin.message.id), pin]));
+  res.json({ data: { items: items.reverse().map((item) => messagePayload(item, pinsById.get(String(item._id)))), pinnedMessages, nextCursor: hasMore ? rows[limit - 1].createdAt.toISOString() : null } });
 });
 
 router.post("/:id/messages", async (req, res) => {
   const chat = await Chat.findById(objectId(req.params.id, "Chat id"));
   if (!chat || !participant(chat, req.auth.user._id)) return res.status(404).json({ error: { code: "CHAT_NOT_FOUND", message: "Chat not found." } });
+  if (!(await privateInteractionAllowed(chat, req.auth.user))) return chatAccessError(res);
   const clientId = requireString(req.body.clientId || String(Date.now()), "Client id", { max: 100 });
   const existing = await Message.findOne({ chat: chat._id, sender: req.auth.user._id, clientId }).populate("sender", "name avatarUrl");
   if (existing) return res.json({ data: messagePayload(existing) });
@@ -106,7 +201,7 @@ router.post("/:id/messages", async (req, res) => {
   const recipients = await User.find({ _id: { $in: chat.participants, $ne: req.auth.user._id }, deletedAt: null });
   for (const recipient of recipients) {
     const settings = chat.settings.find((row) => String(row.user) === String(recipient._id));
-    if (!settings?.muted) await createNotification({ app: req.app, user: recipient, actor: req.auth.user, kind: "message", entityId: chat._id, title: "New message", body: req.auth.user.name + " sent you a message." });
+    if (!activeMute(settings)) await createNotification({ app: req.app, user: recipient, actor: req.auth.user, kind: "message", entityId: chat._id, title: "New message", body: req.auth.user.name + " sent you a message." });
   }
   req.app.get("io")?.to("chat:" + chat._id).emit("message:new", messagePayload(populated));
   res.status(201).json({ data: messagePayload(populated) });
@@ -116,24 +211,69 @@ router.patch("/:id/messages/:messageId", async (req, res) => {
   const chat = await Chat.findById(objectId(req.params.id, "Chat id"));
   const item = await Message.findOne({ _id: objectId(req.params.messageId, "Message id"), chat: req.params.id, sender: req.auth.user._id, deletedAt: null });
   if (!chat || !participant(chat, req.auth.user._id) || !item) return res.status(404).json({ error: { code: "MESSAGE_NOT_FOUND", message: "Message not found." } });
+  if (!(await privateInteractionAllowed(chat, req.auth.user))) return chatAccessError(res);
   if (item.createdAt < new Date(Date.now() - 15 * 60 * 1000)) return res.status(409).json({ error: { code: "MESSAGE_EDIT_EXPIRED", message: "Messages can only be edited for 15 minutes." } });
   item.body = requireString(req.body.body, "Message", { max: 4000 }); item.editedAt = new Date(); await item.save();
   const populated = await Message.findById(item._id).populate("sender", "name avatarUrl").populate({ path: "replyTo", select: "body sender deletedAt", populate: { path: "sender", select: "name avatarUrl" } });
-  const payload = messagePayload(populated); req.app.get("io")?.to("chat:" + chat._id).emit("message:updated", payload); res.json({ data: payload });
+  const pin = (chat.pinnedMessages || []).find((ref) => String(ref.message) === String(item._id));
+  const payload = messagePayload(populated, pin); req.app.get("io")?.to("chat:" + chat._id).emit("message:updated", payload); res.json({ data: payload });
 });
 
 router.delete("/:id/messages/:messageId", async (req, res) => {
   const chat = await Chat.findById(objectId(req.params.id, "Chat id"));
   const item = await Message.findOne({ _id: objectId(req.params.messageId, "Message id"), chat: req.params.id, sender: req.auth.user._id, deletedAt: null });
   if (!chat || !participant(chat, req.auth.user._id) || !item) return res.status(404).json({ error: { code: "MESSAGE_NOT_FOUND", message: "Message not found." } });
+  if (!(await privateInteractionAllowed(chat, req.auth.user))) return chatAccessError(res);
   item.deletedAt = new Date(); item.attachment = undefined; item.body = "This message was deleted."; await item.save();
-  const payload = messagePayload(item); req.app.get("io")?.to("chat:" + chat._id).emit("message:updated", payload); res.json({ data: payload });
+  const wasPinned = (chat.pinnedMessages || []).some((ref) => String(ref.message) === String(item._id));
+  if (wasPinned) { chat.pinnedMessages = (chat.pinnedMessages || []).filter((ref) => String(ref.message) !== String(item._id)); await chat.save(); }
+  const payload = messagePayload(item); req.app.get("io")?.to("chat:" + chat._id).emit("message:updated", payload);
+  if (wasPinned) req.app.get("io")?.to("chat:" + chat._id).emit("message:pinned", { chat: chat._id, messageId: item._id, pinned: false, pinnedMessages: await pinnedMessagesPayload(chat) });
+  res.json({ data: payload });
+});
+
+router.post("/:id/messages/:messageId/pin", async (req, res) => {
+  const chat = await Chat.findById(objectId(req.params.id, "Chat id"));
+  const messageId = objectId(req.params.messageId, "Message id");
+  const item = await Message.findOne({ _id: messageId, chat: req.params.id, deletedAt: null });
+  if (!chat || !participant(chat, req.auth.user._id) || !item) return res.status(404).json({ error: { code: "MESSAGE_NOT_FOUND", message: "Message not found." } });
+  if (!(await privateInteractionAllowed(chat, req.auth.user))) return chatAccessError(res);
+  const pinnedAt = new Date();
+  const updatedChat = await Chat.findOneAndUpdate(
+    { _id: chat._id, participants: req.auth.user._id, pinnedMessages: { $not: { $elemMatch: { message: messageId } } } },
+    { $push: { pinnedMessages: { message: messageId, pinnedBy: req.auth.user._id, pinnedAt } } },
+    { new: true }
+  );
+  const storedChat = updatedChat || await Chat.findOne({ _id: chat._id, participants: req.auth.user._id });
+  if (!storedChat) return res.status(404).json({ error: { code: "CHAT_NOT_FOUND", message: "Chat not found." } });
+  const pinnedMessages = await pinnedMessagesPayload(storedChat);
+  const pinned = pinnedMessages.find((row) => String(row.message.id) === String(messageId));
+  if (!pinned) return res.status(409).json({ error: { code: "PIN_FAILED", message: "The message could not be pinned." } });
+  if (updatedChat) req.app.get("io")?.to("chat:" + chat._id).emit("message:pinned", { chat: chat._id, messageId, pinned: true, pinnedMessages });
+  res.status(updatedChat ? 201 : 200).json({ data: { message: pinned.message, pinnedMessages } });
+});
+
+router.delete("/:id/messages/:messageId/pin", async (req, res) => {
+  const chat = await Chat.findById(objectId(req.params.id, "Chat id"));
+  const messageId = objectId(req.params.messageId, "Message id");
+  if (!chat || !participant(chat, req.auth.user._id)) return res.status(404).json({ error: { code: "CHAT_NOT_FOUND", message: "Chat not found." } });
+  if (!(await privateInteractionAllowed(chat, req.auth.user))) return chatAccessError(res);
+  const updatedChat = await Chat.findOneAndUpdate(
+    { _id: chat._id, participants: req.auth.user._id, "pinnedMessages.message": messageId },
+    { $pull: { pinnedMessages: { message: messageId } } },
+    { new: true }
+  );
+  if (!updatedChat) return res.status(404).json({ error: { code: "PIN_NOT_FOUND", message: "This message is not pinned." } });
+  const pinnedMessages = await pinnedMessagesPayload(updatedChat);
+  req.app.get("io")?.to("chat:" + chat._id).emit("message:pinned", { chat: chat._id, messageId, pinned: false, pinnedMessages });
+  res.json({ data: { messageId, pinnedMessages } });
 });
 
 router.post("/:id/messages/:messageId/reactions", async (req, res) => {
   const chat = await Chat.findById(objectId(req.params.id, "Chat id"));
   const item = await Message.findOne({ _id: objectId(req.params.messageId, "Message id"), chat: req.params.id, deletedAt: null });
   if (!chat || !participant(chat, req.auth.user._id) || !item) return res.status(404).json({ error: { code: "MESSAGE_NOT_FOUND", message: "Message not found." } });
+  if (!(await privateInteractionAllowed(chat, req.auth.user))) return chatAccessError(res);
   const emoji = req.body.emoji === undefined ? null : String(req.body.emoji);
   const reaction = emoji === null ? enumValue(req.body.emotion, "Emotion", ["Love", "Gratitude", "Apology", "Appreciation", "Mindfulness", "Thank You"]) : emoji;
   if (emoji !== null && !CHAT_REACTION_EMOJIS.has(emoji)) return res.status(400).json({ error: { code: "INVALID_REACTION", message: "Choose a supported emoji reaction." } });
@@ -152,19 +292,22 @@ router.post("/:id/messages/:messageId/forward", async (req, res) => {
   const source = await Message.findOne({ _id: objectId(req.params.messageId, "Message id"), chat: req.params.id, deletedAt: null });
   const targetId = objectId(req.body.targetChatId, "Target chat id"); const targetChat = await Chat.findOne({ _id: targetId, participants: req.auth.user._id });
   if (!sourceChat || !participant(sourceChat, req.auth.user._id) || !source || !targetChat) return res.status(404).json({ error: { code: "MESSAGE_NOT_FOUND", message: "Message or conversation not found." } });
+  if (!(await privateInteractionAllowed(sourceChat, req.auth.user)) || !(await privateInteractionAllowed(targetChat, req.auth.user))) return chatAccessError(res);
   const clientId = requireString(req.body.clientId || String(Date.now()), "Client id", { max: 100 });
   const attachment = source.attachment || undefined;
   const existing = await Message.findOne({ chat: targetChat._id, sender: req.auth.user._id, clientId }).populate("sender", "name avatarUrl");
   if (existing) return res.json({ data: messagePayload(existing) });
   const forwarded = await Message.create({ chat: targetChat._id, sender: req.auth.user._id, clientId, body: source.body, emotion: source.emotion, attachment, forwardedFrom: source._id });
   if (await hasOtherSocket(req.app.get("io"), "chat:" + targetChat._id, req.auth.user._id)) { forwarded.deliveredAt = new Date(); await forwarded.save(); }
-  targetChat.lastMessageAt = new Date(); await targetChat.save();
+  targetChat.lastMessageAt = forwarded.createdAt; await targetChat.save();
   const populated = await Message.findById(forwarded._id).populate("sender", "name avatarUrl").populate({ path: "replyTo", select: "body sender deletedAt", populate: { path: "sender", select: "name avatarUrl" } }); const payload = messagePayload(populated);
-  req.app.get("io")?.to("chat:" + targetChat._id).emit("message:new", payload);
+  const io = req.app.get("io");
+  io?.to("chat:" + targetChat._id).emit("message:new", payload);
+  await emitConversationUpdate(io, targetChat, payload);
   const recipients = await User.find({ _id: { $in: targetChat.participants, $ne: req.auth.user._id }, deletedAt: null });
   for (const recipient of recipients) {
     const settings = targetChat.settings.find((row) => String(row.user) === String(recipient._id));
-    if (!settings?.muted) await createNotification({ app: req.app, user: recipient, actor: req.auth.user, kind: "message", entityId: targetChat._id, title: "A message was forwarded", body: req.auth.user.name + " forwarded a message to your conversation." });
+    if (!activeMute(settings)) await createNotification({ app: req.app, user: recipient, actor: req.auth.user, kind: "message", entityId: targetChat._id, title: "A message was forwarded", body: req.auth.user.name + " forwarded a message to your conversation." });
   }
   res.status(201).json({ data: payload });
 });
@@ -172,6 +315,7 @@ router.post("/:id/messages/:messageId/forward", async (req, res) => {
 router.post("/:id/read", async (req, res) => {
   const chat = await Chat.findById(objectId(req.params.id, "Chat id"));
   if (!chat || !participant(chat, req.auth.user._id)) return res.status(404).json({ error: { code: "CHAT_NOT_FOUND", message: "Chat not found." } });
+  if (!(await privateInteractionAllowed(chat, req.auth.user))) return chatAccessError(res);
   const ids = Array.isArray(req.body.messageIds) ? req.body.messageIds.map((id) => objectId(id, "Message id")) : [];
   if (ids.length && req.auth.user.privacy?.readReceipts !== false) {
     const unread = await Message.find({ _id: { $in: ids }, chat: chat._id, sender: { $ne: req.auth.user._id }, "readBy.user": { $ne: req.auth.user._id } }).select("_id").lean();
@@ -179,6 +323,17 @@ router.post("/:id/read", async (req, res) => {
   }
   if (req.auth.user.privacy?.readReceipts !== false) req.app.get("io")?.to("chat:" + chat._id).emit("message:read", { chat: chat._id, userId: req.auth.user._id, messageIds: ids });
   res.json({ data: { ok: true } });
+});
+
+router.post("/:id/leave", async (req, res) => {
+  const chat = await Chat.findById(objectId(req.params.id, "Chat id"));
+  if (!chat || !chat.group || !participant(chat, req.auth.user._id)) return res.status(404).json({ error: { code: "GROUP_NOT_FOUND", message: "Group conversation not found." } });
+  if (chat.participants.length <= 2) return res.status(409).json({ error: { code: "GROUP_TOO_SMALL", message: "This group cannot be left until another member is added." } });
+  chat.participants = chat.participants.filter((id) => String(id) !== String(req.auth.user._id));
+  chat.settings = chat.settings.filter((row) => String(row.user) !== String(req.auth.user._id));
+  await chat.save();
+  req.app.get("io")?.to("chat:" + chat._id).emit("chat:member-left", { chat: chat._id, userId: req.auth.user._id });
+  res.json({ data: { chatId: chat._id, left: true } });
 });
 
 module.exports = router;

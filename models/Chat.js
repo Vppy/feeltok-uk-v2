@@ -1,11 +1,25 @@
 const mongoose = require("mongoose");
 
+const PinnedMessageSchema = new mongoose.Schema({
+  message: { type: mongoose.Schema.Types.ObjectId, ref: "Message", required: true },
+  pinnedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
+  pinnedAt: { type: Date, default: Date.now }
+}, { _id: false });
+
 const ChatSchema = new mongoose.Schema({
   participants: { type: [{ type: mongoose.Schema.Types.ObjectId, ref: "User" }], required: true, validate: { validator: (value) => value.length >= 2 && new Set(value.map(String)).size === value.length, message: "A chat needs at least two unique participants." } },
   title: { type: String, trim: true, maxlength: 120, default: null },
   group: { type: Boolean, default: false },
   lastMessageAt: { type: Date, default: null },
-  settings: [{ user: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true }, pinned: { type: Boolean, default: false }, archived: { type: Boolean, default: false }, muted: { type: Boolean, default: false } }]
+  pinnedMessages: { type: [PinnedMessageSchema], default: [], validate: { validator: (value) => new Set((value || []).map((row) => String(row.message))).size === (value || []).length, message: "A message can only be pinned once in a conversation." } },
+  settings: [{
+    user: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
+    pinned: { type: Boolean, default: false },
+    archived: { type: Boolean, default: false },
+    muted: { type: Boolean, default: false },
+    mutedUntil: { type: Date, default: null },
+    muteLabel: { type: String, enum: ["8h", "1w", "always", null], default: null }
+  }]
 }, { timestamps: true });
 
 ChatSchema.index({ participants: 1 });

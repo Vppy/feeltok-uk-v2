@@ -1,5 +1,6 @@
 const express = require("express");
 const Activity = require("../../models/Activity");
+const Notification = require("../../models/Notification");
 const User = require("../../models/User");
 const { requireDatabase } = require("../config/db");
 const { authenticate } = require("../middleware/auth");
@@ -7,6 +8,7 @@ const { objectId, pagination, requireString, enumValue, dateValue } = require(".
 const { canInteract, isBlocked } = require("../services/privacy");
 const { createNotification } = require("../services/notifications");
 const { assertOwnedAttachment } = require("../services/image-storage");
+const { getActivityStats, recalculateEmotionIndex } = require("../services/activity-stats");
 
 const router = express.Router();
 const EMOTIONS = ["Love", "Gratitude", "Apology", "Appreciation", "Mindfulness", "Thank You"];
@@ -30,56 +32,32 @@ function payload(item, viewerId) {
     message: item.message,
     attachment: item.attachment,
     acknowledgedAt: item.acknowledgedAt,
+    editedAt: item.editedAt,
     reciprocates: item.reciprocates,
     createdAt: item.createdAt,
     isSaved: viewerId ? (item.savedBy || []).some((entry) => String(entry.user?._id || entry.user) === String(viewerId)) : false
   };
 }
 
+async function emitActivityEvent(req, event, item) {
+  const io = req.app.get("io");
+  if (!io || !item?._id) return;
+  const populated = item.sender?.name && item.recipient?.name
+    ? item
+    : await Activity.findById(item._id).populate("sender recipient", "name avatarUrl");
+  if (!populated) return;
+  const userIds = [...new Set([String(populated.sender?._id || populated.sender), String(populated.recipient?._id || populated.recipient)])];
+  for (const userId of userIds) io.to("user:" + userId).emit(event, payload(populated, userId));
+}
+
+function activityParticipants(item) {
+  return [...new Set([String(item.sender?._id || item.sender), String(item.recipient?._id || item.recipient)])];
+}
+
 router.use(requireDatabase, authenticate);
 
 router.get("/stats", async (req, res) => {
-  const since = new Date();
-  since.setDate(1);
-  const weekSince = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
-  const [sent, received, monthlySent, monthlyReceived, acknowledged, weeklySent, weeklyReceived, distributionFacet, dailyActivity] = await Promise.all([
-    Activity.countDocuments({ sender: req.auth.user._id }),
-    Activity.countDocuments({ recipient: req.auth.user._id }),
-    Activity.countDocuments({ sender: req.auth.user._id, createdAt: { $gte: since } }),
-    Activity.countDocuments({ recipient: req.auth.user._id, createdAt: { $gte: since } }),
-    Activity.countDocuments({ recipient: req.auth.user._id, acknowledgedAt: { $ne: null } }),
-    Activity.countDocuments({ sender: req.auth.user._id, createdAt: { $gte: weekSince } }),
-    Activity.countDocuments({ recipient: req.auth.user._id, createdAt: { $gte: weekSince } }),
-    Activity.aggregate([
-      { $match: { $or: [{ sender: req.auth.user._id }, { recipient: req.auth.user._id }] } },
-      { $facet: {
-        overall: [{ $group: { _id: "$emotion", count: { $sum: 1 } } }],
-        monthly: [{ $match: { createdAt: { $gte: since } } }, { $group: { _id: "$emotion", count: { $sum: 1 } } }],
-        sentAllTime: [{ $match: { sender: req.auth.user._id } }, { $group: { _id: "$emotion", count: { $sum: 1 } } }],
-        sentMonthly: [{ $match: { sender: req.auth.user._id, createdAt: { $gte: since } } }, { $group: { _id: "$emotion", count: { $sum: 1 } } }],
-        receivedAllTime: [{ $match: { recipient: req.auth.user._id } }, { $group: { _id: "$emotion", count: { $sum: 1 } } }],
-        receivedMonthly: [{ $match: { recipient: req.auth.user._id, createdAt: { $gte: since } } }, { $group: { _id: "$emotion", count: { $sum: 1 } } }]
-      } }
-    ]),
-    Activity.aggregate([
-      { $match: { createdAt: { $gte: weekSince }, $or: [{ sender: req.auth.user._id }, { recipient: req.auth.user._id }] } },
-      { $group: { _id: { $dateToString: { format: "%Y-%m-%d", date: "$createdAt" } }, sent: { $sum: { $cond: [{ $eq: ["$sender", req.auth.user._id] }, 1, 0] } }, received: { $sum: { $cond: [{ $eq: ["$recipient", req.auth.user._id] }, 1, 0] } } } },
-      { $sort: { _id: 1 } }
-    ])
-  ]);
-  const facet = distributionFacet[0] || {};
-  const distributionMap = (rows = []) => Object.fromEntries(rows.map((item) => [item._id, item.count]));
-  res.json({ data: {
-    monthly: { sent: monthlySent, received: monthlyReceived },
-    weekly: { sent: weeklySent, received: weeklyReceived },
-    daily: dailyActivity,
-    allTime: { sent, received, acknowledged },
-    distribution: distributionMap(facet.overall),
-    distributions: {
-      sent: { monthly: distributionMap(facet.sentMonthly), allTime: distributionMap(facet.sentAllTime) },
-      received: { monthly: distributionMap(facet.receivedMonthly), allTime: distributionMap(facet.receivedAllTime) }
-    }
-  } });
+  res.json({ data: await getActivityStats(req.auth.user._id, req.query.timezone || "UTC") });
 });
 
 router.get("/", async (req, res) => {
@@ -116,9 +94,11 @@ router.post("/:id/save", async (req, res) => {
   if (!item) return res.status(404).json({ error: { code: "ACTIVITY_NOT_FOUND", message: "Feeling not found." } });
   const saved = item.savedBy.some((entry) => String(entry.user) === String(req.auth.user._id));
   if (saved) item.savedBy = item.savedBy.filter((entry) => String(entry.user) !== String(req.auth.user._id));
-  else item.savedBy.push({ user: req.auth.user._id, savedAt: new Date() });
+  else if (!item.savedBy.some((entry) => String(entry.user) === String(req.auth.user._id))) item.savedBy.push({ user: req.auth.user._id, savedAt: new Date() });
   await item.save();
-  res.json({ data: { id: item._id, isSaved: !saved } });
+  const isSaved = !saved;
+  req.app.get("io")?.to("user:" + req.auth.user._id).emit("activity:saved", { id: item._id, activityId: item._id, userId: req.auth.user._id, isSaved });
+  res.json({ data: { id: item._id, isSaved } });
 });
 
 router.post("/", async (req, res) => {
@@ -129,14 +109,16 @@ router.post("/", async (req, res) => {
   const attachment = req.body.attachment ? await assertOwnedAttachment({ url: req.body.attachment.url, userId: req.auth.user._id, purpose: "activity" }) : undefined;
   const item = await Activity.create({ sender: req.auth.user._id, recipient: recipient._id, emotion: emotion(req.body.emotion), message: requireString(req.body.message, "Message", { max: 1200 }), attachment });
   const populated = await Activity.findById(item._id).populate("sender recipient", "name avatarUrl");
+  await Promise.all([recalculateEmotionIndex(req.auth.user._id), recalculateEmotionIndex(recipient._id)]);
   await createNotification({ app: req.app, user: recipient, actor: req.auth.user, kind: "activity", entityId: item._id, title: "A feeling for you", body: req.auth.user.name + " sent you a " + item.emotion.toLowerCase() + " feeling." });
-  res.status(201).json({ data: payload(populated) });
+  await emitActivityEvent(req, "activity:new", populated);
+  res.status(201).json({ data: payload(populated, req.auth.user._id) });
 });
 
 router.get("/:id", async (req, res) => {
   const item = await Activity.findOne({ _id: objectId(req.params.id), $or: [{ sender: req.auth.user._id }, { recipient: req.auth.user._id }] }).populate("sender recipient", "name avatarUrl");
   if (!item) return res.status(404).json({ error: { code: "ACTIVITY_NOT_FOUND", message: "Feeling not found." } });
-  res.json({ data: payload(item) });
+  res.json({ data: payload(item, req.auth.user._id) });
 });
 
 router.post("/:id/acknowledge", async (req, res) => {
@@ -145,9 +127,11 @@ router.post("/:id/acknowledge", async (req, res) => {
   if (!item.acknowledgedAt) {
     item.acknowledgedAt = new Date();
     await item.save();
+    await recalculateEmotionIndex(req.auth.user._id);
     const sender = await User.findById(item.sender);
     if (sender) await createNotification({ app: req.app, user: sender, actor: req.auth.user, kind: "acknowledgement", entityId: item._id, title: "Your feeling was acknowledged", body: req.auth.user.name + " acknowledged your feeling." });
   }
+  await emitActivityEvent(req, "activity:updated", item);
   res.json({ data: { id: item._id, acknowledgedAt: item.acknowledgedAt } });
 });
 
@@ -155,16 +139,24 @@ router.patch("/:id", async (req, res) => {
   const item = await Activity.findOne({ _id: objectId(req.params.id), sender: req.auth.user._id });
   if (!item) return res.status(404).json({ error: { code: "ACTIVITY_NOT_FOUND", message: "Feeling not found." } });
   if (item.createdAt < new Date(Date.now() - 15 * 60 * 1000)) return res.status(409).json({ error: { code: "ACTIVITY_EDIT_EXPIRED", message: "This feeling can no longer be edited." } });
-  if (req.body.emotion !== undefined) item.emotion = emotion(req.body.emotion);
   if (req.body.message !== undefined) item.message = requireString(req.body.message, "Message", { max: 1200 });
+  item.editedAt = new Date();
   await item.save();
   const populated = await Activity.findById(item._id).populate("sender recipient", "name avatarUrl");
-  res.json({ data: payload(populated) });
+  await emitActivityEvent(req, "activity:updated", populated);
+  res.json({ data: payload(populated, req.auth.user._id) });
 });
 
 router.delete("/:id", async (req, res) => {
-  const item = await Activity.findOneAndDelete({ _id: objectId(req.params.id), sender: req.auth.user._id });
+  const item = await Activity.findOne({ _id: objectId(req.params.id), sender: req.auth.user._id }).populate("sender recipient", "name avatarUrl");
   if (!item) return res.status(404).json({ error: { code: "ACTIVITY_NOT_FOUND", message: "Feeling not found." } });
+  await Activity.deleteOne({ _id: item._id });
+  await Promise.all([recalculateEmotionIndex(item.sender?._id || item.sender), recalculateEmotionIndex(item.recipient?._id || item.recipient)]);
+  const relatedNotifications = await Notification.find({ entityId: item._id, kind: { $in: ["activity", "acknowledgement", "reaction"] } }).select("_id user").lean();
+  await Notification.deleteMany({ entityId: item._id, kind: { $in: ["activity", "acknowledgement", "reaction"] } });
+  const io = req.app.get("io");
+  for (const userId of activityParticipants(item)) io?.to("user:" + userId).emit("activity:deleted", { id: item._id, activityId: item._id });
+  for (const notification of relatedNotifications) io?.to("user:" + notification.user).emit("notification:deleted", { id: notification._id, entityId: item._id });
   res.json({ data: { id: item._id, deleted: true } });
 });
 
@@ -176,7 +168,8 @@ router.post("/:id/reciprocate", async (req, res) => {
   const reciprocal = await Activity.create({ sender: req.auth.user._id, recipient: sender._id, emotion: emotion(req.body.emotion || original.emotion), message: requireString(req.body.message || "Returning the feeling.", "Message", { max: 1200 }), reciprocates: original._id });
   const populated = await Activity.findById(reciprocal._id).populate("sender recipient", "name avatarUrl");
   await createNotification({ app: req.app, user: sender, actor: req.auth.user, kind: "reaction", entityId: reciprocal._id, title: "A feeling back", body: req.auth.user.name + " sent a feeling back." });
-  res.status(201).json({ data: payload(populated) });
+  await emitActivityEvent(req, "activity:new", populated);
+  res.status(201).json({ data: payload(populated, req.auth.user._id) });
 });
 
 module.exports = router;

@@ -41,6 +41,24 @@ function messagePayload(message) {
   return { id: message._id, chat: message.chat, clientId: message.clientId, sender: message.sender, body: message.deletedAt ? "This message was deleted." : message.body, emotion: message.emotion, attachment: message.deletedAt ? null : message.attachment, replyTo: message.replyTo, forwardedFrom: message.forwardedFrom, editedAt: message.editedAt, deletedAt: message.deletedAt, reactions: message.reactions || [], deliveredAt: message.deliveredAt, readBy: message.readBy, createdAt: message.createdAt };
 }
 
+function activeMute(settings, now = new Date()) {
+  if (!settings?.muted) return false;
+  return !settings.mutedUntil || new Date(settings.mutedUntil) > now;
+}
+
+async function privateInteractionAllowed(chat, user) {
+  if (chat.group) return true;
+  const otherId = chat.participants.find((id) => String(id) !== String(user._id));
+  if (!otherId) return false;
+  const [actor, other] = await Promise.all([
+    User.findById(user._id).select("blockedUsers").lean(),
+    User.findById(otherId).select("blockedUsers").lean()
+  ]);
+  const blockedByMe = (actor?.blockedUsers || []).some((id) => String(id) === String(otherId));
+  const blockedByThem = (other?.blockedUsers || []).some((id) => String(id) === String(user._id));
+  return Boolean(other) && !blockedByMe && !blockedByThem;
+}
+
 function attachSocket(io, app) {
   io.feeltokApp = app;
   io.use(authenticateSocket);
@@ -52,6 +70,7 @@ function attachSocket(io, app) {
       try {
         const chat = await Chat.findOne({ _id: chatId, participants: user._id });
         if (!chat) return callback({ error: "CHAT_NOT_FOUND" });
+        if (!(await privateInteractionAllowed(chat, user))) return callback({ error: "INTERACTION_NOT_ALLOWED" });
         socket.join("chat:" + chat._id);
         callback({ ok: true });
       } catch { callback({ error: "CHAT_NOT_FOUND" }); }
@@ -64,6 +83,7 @@ function attachSocket(io, app) {
       try {
         const chat = await Chat.findOne({ _id: input?.chatId, participants: user._id });
         if (!chat) return callback({ error: "MESSAGE_INVALID" });
+        if (!(await privateInteractionAllowed(chat, user))) return callback({ error: "INTERACTION_NOT_ALLOWED" });
         const body = requireString(input?.body, "Message", { max: 4000 });
         const clientId = requireString(String(input.clientId || Date.now()), "Client id", { max: 100 });
         const existing = await Message.findOne({ chat: chat._id, sender: user._id, clientId }).populate("sender", "name avatarUrl");
@@ -80,7 +100,7 @@ function attachSocket(io, app) {
         const recipients = await User.find({ _id: { $in: chat.participants, $ne: user._id }, deletedAt: null });
         for (const recipient of recipients) {
           const settings = chat.settings.find((row) => String(row.user) === String(recipient._id));
-          if (!settings?.muted) await createNotification({ app: io.feeltokApp, user: recipient, actor: user, kind: "message", entityId: chat._id, title: "New message", body: user.name + " sent you a message." });
+          if (!activeMute(settings)) await createNotification({ app: io.feeltokApp, user: recipient, actor: user, kind: "message", entityId: chat._id, title: "New message", body: user.name + " sent you a message." });
         }
         callback({ data: payload });
       } catch (error) {
@@ -97,7 +117,7 @@ function attachSocket(io, app) {
       if (!input.chatId) return;
       try {
         const chat = await Chat.findOne({ _id: input.chatId, participants: user._id });
-        if (chat) socket.to("chat:" + chat._id).emit("typing", { chatId: chat._id, userId: user._id, typing: Boolean(input.typing) });
+        if (chat && await privateInteractionAllowed(chat, user)) socket.to("chat:" + chat._id).emit("typing", { chatId: chat._id, userId: user._id, typing: Boolean(input.typing) });
       } catch {}
     });
     socket.on("presence", async (input = {}) => {
@@ -124,7 +144,7 @@ function attachSocket(io, app) {
       if (!input.chatId || user.privacy?.readReceipts === false) return;
       try {
         const chat = await Chat.findOne({ _id: input.chatId, participants: user._id });
-        if (chat) {
+        if (chat && await privateInteractionAllowed(chat, user)) {
           const ids = Array.isArray(input.messageIds) ? input.messageIds : [];
           if (ids.length) {
             const unread = await Message.find({ _id: { $in: ids }, chat: chat._id, sender: { $ne: user._id }, "readBy.user": { $ne: user._id } }).select("_id").lean();

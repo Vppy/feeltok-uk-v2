@@ -313,6 +313,9 @@ router.post("/me/friend-requests", async (req, res) => {
   const target = await User.findOne({ _id: id, deletedAt: null });
   if (!target || isBlocked(req.auth.user, id) || isBlocked(target, req.auth.user._id)) return res.status(404).json({ error: { code: "USER_NOT_FOUND", message: "User not found." } });
   if (target.privacy?.whoCanSendFriendRequests === "no-one" || (target.privacy?.whoCanSendFriendRequests === "friends-of-friends" && !(await areFriends(req.auth.user._id, id)))) return res.status(403).json({ error: { code: "FRIEND_REQUEST_NOT_ALLOWED", message: "This person is not accepting friend requests from you." } });
+  const existing = await friendshipBetween(req.auth.user._id, id);
+  if (existing?.status === "accepted") return res.status(409).json({ error: { code: "ALREADY_FRIENDS", message: "You are already friends with this person." } });
+  if (existing?.status === "pending") return res.status(409).json({ error: { code: String(existing.requestedBy) === String(req.auth.user._id) ? "FRIEND_REQUEST_PENDING" : "FRIEND_REQUEST_RECEIVED", message: String(existing.requestedBy) === String(req.auth.user._id) ? "Friend request already sent." : "This person has already sent you a friend request." } });
   const friendship = await Friendship.findOneAndUpdate(pair(req.auth.user._id, id), { $set: { requestedBy: req.auth.user._id, status: "pending", respondedAt: null } }, { upsert: true, new: true, setDefaultsOnInsert: true });
   const { createNotification } = require("../services/notifications");
   await createNotification({ app: req.app, user: target, actor: req.auth.user, kind: "invite", entityId: friendship._id, title: "New friend request", body: req.auth.user.name + " would like to connect.", dedupeKey: `friend-request:${friendship._id}` });

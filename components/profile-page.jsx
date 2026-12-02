@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
-import { apiErrorMessage, assetUrl, getActivitiesResult, getActivityStatsResult, getFriendsResult, getProfileResult, removeFriend, updateProfileResult, uploadAssetResult } from "../lib/api.ts";
+import { apiErrorMessage, assetUrl, getActivitiesResult, getActivityStatsResult, getFriendsResult, getProfileResult, getUserProfileResult, removeFriend, updateProfileResult, uploadAssetResult } from "../lib/api.ts";
 import Avatar from "./avatar.jsx";
+import { connectFeelSocket } from "../lib/socket.ts";
 import {
   Camera,
   Check,
@@ -214,7 +215,7 @@ function ProfilePageContent({ onAccountChange }) {
   useEffect(() => () => { for (const url of previewUrls.current) URL.revokeObjectURL(url); }, []);
 
   useEffect(() => {
-    Promise.all([getProfileResult(), getActivityStatsResult(), getActivitiesResult()]).then(([accountResult, statsResult, activitiesResult]) => {
+    const load = () => Promise.all([getProfileResult(), getActivityStatsResult(), getActivitiesResult()]).then(([accountResult, statsResult, activitiesResult]) => {
       const failure = [accountResult, statsResult, activitiesResult].find((result) => result.error);
       if (failure) return setBackendError(apiErrorMessage(failure));
       const account = accountResult.data?.user;
@@ -224,10 +225,17 @@ function ProfilePageContent({ onAccountChange }) {
       const activityStats = statsResult.data;
       const accountActivities = activitiesResult.data?.items || [];
       const favoriteKey = EMOTIONS.find((emotion) => emotion[0] === account.favoriteEmotion)?.[1] || account.favoriteEmotion || "";
-    const nextProfile = { name: account.name || "", bio: account.story || "", createdAt: account.createdAt };
-    const avatarPosition = account.avatarPosition || { objectPosition: "50% 50%", zoom: 1 };
-    const savedPhoto = assetUrl(account.avatarUrl); previousPhoto.current = savedPhoto; setProfile(nextProfile); setDraft(nextProfile); setPhoto(savedPhoto); setPhotoPosition({ objectPosition: avatarPosition.objectPosition || "50% 50%", transform: "scale(" + (avatarPosition.zoom || 1) + ")" }); setCover(assetUrl(account.coverUrl)); setFavorite(favoriteKey); setStatus(account.status ? { text: account.status.text, expiry: account.status.expiryPreference, expiryLabel: STATUS_EXPIRIES.find((option) => option[0] === account.status.expiryPreference)?.[1] || "Until changed" } : null); setStats(activityStats); setActivities(accountActivities || []);
-  }).catch(() => setBackendError("Unable to connect to the server."));
+      const nextProfile = { name: account.name || "", bio: account.story || "", createdAt: account.createdAt };
+      const avatarPosition = account.avatarPosition || { objectPosition: "50% 50%", zoom: 1 };
+      const savedPhoto = assetUrl(account.avatarUrl); previousPhoto.current = savedPhoto; setProfile(nextProfile); setDraft(nextProfile); setPhoto(savedPhoto); setPhotoPosition({ objectPosition: avatarPosition.objectPosition || "50% 50%", transform: "scale(" + (avatarPosition.zoom || 1) + ")" }); setCover(assetUrl(account.coverUrl)); setFavorite(favoriteKey); setStatus(account.status ? { text: account.status.text, expiry: account.status.expiryPreference, expiryLabel: STATUS_EXPIRIES.find((option) => option[0] === account.status.expiryPreference)?.[1] || "Until changed" } : null); setStats(activityStats); setActivities(accountActivities || []);
+    }).catch(() => setBackendError("Unable to connect to the server."));
+    load();
+    const socket = connectFeelSocket();
+    const refresh = () => load();
+    socket?.on("activity:new", refresh);
+    socket?.on("activity:updated", refresh);
+    socket?.on("activity:deleted", refresh);
+    return () => { socket?.off("activity:new", refresh); socket?.off("activity:updated", refresh); socket?.off("activity:deleted", refresh); socket?.disconnect(); };
   }, []);
 
   const choosePhoto = (event) => validateImage(event, setImageError, ({ file, url }) => {
@@ -362,8 +370,36 @@ class ProfileErrorBoundary extends React.Component {
   }
 }
 
+function PublicProfilePage({ userId }) {
+  const [profile, setProfile] = useState(null);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let active = true;
+    setProfile(null);
+    setError("");
+    getUserProfileResult(userId).then((result) => {
+      if (!active) return;
+      if (result.error) return setError(apiErrorMessage(result));
+      setProfile(result.data?.user || null);
+    }).catch(() => active && setError("Unable to load this profile."));
+    return () => { active = false; };
+  }, [userId]);
+  if (error) return h("div", { className: "feature-page fs-page fs-empty-card neu-raised", role: "alert" }, h("h2", { className: "serif" }, "Profile unavailable"), h("p", { className: "muted" }, error), h("button", { className: "btn btn-soft", type: "button", onClick: () => go("/timeline") }, "Back to Timeline"));
+  if (!profile) return h("div", { className: "feature-page fs-page fs-empty-card neu-raised", role: "status" }, h("h2", { className: "serif" }, "Loading profile…"));
+  const favorite = EMOTIONS.find((emotion) => emotion[0] === profile.favoriteEmotion || emotion[1] === profile.favoriteEmotion);
+  return h("div", { className: "feature-page fs-page profile-page public-profile-page" },
+    h("button", { className: "btn btn-soft public-profile-back", type: "button", onClick: () => go("/timeline") }, "Back to Timeline"),
+    h("section", { className: "fs-section-card neu-raised public-profile-hero" },
+      h("div", { className: "public-profile-cover", style: profile.coverUrl ? { backgroundImage: `url(${assetUrl(profile.coverUrl)})` } : undefined }),
+      h("div", { className: "public-profile-identity" }, h(Avatar, { className: "fs-avatar public-profile-avatar", name: profile.name, src: profile.avatarUrl, large: true }), h("div", null, h("span", { className: "eyebrow orange" }, "FeelTok connection"), h("h1", { className: "serif" }, profile.name), profile.story && h("p", { className: "muted" }, profile.story), profile.status?.text && h("span", { className: "fs-status-pill" }, profile.status.text))),
+      favorite && h("div", { className: "fs-favourite-chip public-profile-favourite", style: { "--emotion-color": favorite[2] } }, h(favorite[3], { size: 16 }), " Favourite: ", h("strong", null, favorite[0]))
+    )
+  );
+}
+
 function ProfilePage(props) {
-  return h(ProfileErrorBoundary, null, h(ProfilePageContent, props));
+  const userId = new URLSearchParams(location.search).get("user");
+  return h(ProfileErrorBoundary, null, userId ? h(PublicProfilePage, { userId }) : h(ProfilePageContent, props));
 }
 
 export default ProfilePage;
