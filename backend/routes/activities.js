@@ -5,7 +5,7 @@ const User = require("../../models/User");
 const { requireDatabase } = require("../config/db");
 const { authenticate } = require("../middleware/auth");
 const { objectId, pagination, requireString, enumValue, dateValue } = require("../middleware/validation");
-const { canInteract, isBlocked } = require("../services/privacy");
+const { areFriends, canInteract, isBlocked } = require("../services/privacy");
 const { createNotification } = require("../services/notifications");
 const { assertOwnedAttachment } = require("../services/image-storage");
 const { getActivityStats, recalculateEmotionIndex } = require("../services/activity-stats");
@@ -105,6 +105,7 @@ router.post("/", async (req, res) => {
   const recipientId = objectId(req.body.recipientId || req.body.recipient, "Recipient id");
   const recipient = await User.findOne({ _id: recipientId, deletedAt: null });
   if (!recipient) return res.status(404).json({ error: { code: "RECIPIENT_NOT_FOUND", message: "Recipient not found." } });
+  if (!(await areFriends(req.auth.user._id, recipient._id))) return res.status(403).json({ error: { code: "RECIPIENT_NOT_ELIGIBLE", message: "Feelings can only be sent to accepted friends." } });
   if (!(await canInteract(req.auth.user, recipient, "whoCanSendFeelings"))) return res.status(403).json({ error: { code: "FEELING_NOT_ALLOWED", message: "This person is not accepting feelings from you." } });
   const attachment = req.body.attachment ? await assertOwnedAttachment({ url: req.body.attachment.url, userId: req.auth.user._id, purpose: "activity" }) : undefined;
   const item = await Activity.create({ sender: req.auth.user._id, recipient: recipient._id, emotion: emotion(req.body.emotion), message: requireString(req.body.message, "Message", { max: 1200 }), attachment });
