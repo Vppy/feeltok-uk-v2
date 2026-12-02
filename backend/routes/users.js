@@ -9,7 +9,7 @@ const { objectId, optionalString, requireString, passwordValue, validationError,
 const { buildUserExport } = require("../services/export");
 const { comparePassword, hashPassword, revokeAllSessions, revokeSession } = require("../services/auth");
 const { recordSecurityEvent } = require("../services/security");
-const { areFriends, isBlocked, pair, profileCanBeSeen } = require("../services/privacy");
+const { areFriends, friendshipBetween, isBlocked, pair, profileCanBeSeen } = require("../services/privacy");
 const { broadcastPresence, sendPresenceSnapshot, broadcastReadReceiptPreference } = require("../services/chat-privacy");
 const { imageIdFromUrl, imageUrl, assertOwnedImage, cleanupReplacedImage, deleteUserImages, withUserImageLock } = require("../services/image-storage");
 
