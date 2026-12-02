@@ -55,6 +55,7 @@ function createApp() {
   app.use("/api/auth", require("./routes/auth"));
   app.use("/api/users", require("./routes/users"));
   app.use("/api/moods", require("./routes/moods"));
+  app.use("/api/mindfulness", require("./routes/mindfulness"));
   app.use("/api/activities", require("./routes/activities"));
   app.use("/api/notifications", require("./routes/notifications"));
   app.use("/api/invites", require("./routes/invites"));

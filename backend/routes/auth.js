@@ -1,6 +1,7 @@
 const express = require("express");
 const rateLimit = require("express-rate-limit");
 const User = require("../../models/User");
+const Invite = require("../../models/Invite");
 const { requireDatabase } = require("../config/db");
 const { csrfToken } = require("../middleware/csrf");
 const { authenticate, publicUser } = require("../middleware/auth");
@@ -18,13 +19,24 @@ router.post("/register", authRateLimit, requireDatabase, async (req, res) => {
   const name = requireString(req.body.name, "Name", { min: 2, max: 80 });
   const address = email(req.body.email);
   const password = passwordValue(req.body.password);
+  const inviteToken = req.body.inviteToken === undefined ? null : requireString(req.body.inviteToken, "Invite token", { min: 8, max: 80 }).toUpperCase();
+  const invite = inviteToken ? await Invite.findOne({ code: inviteToken, status: "pending", expiresAt: { $gt: new Date() } }) : null;
+  if (inviteToken && !invite) return res.status(400).json({ error: { code: "INVITE_INVALID", message: "This invitation link is invalid, expired or has already been used." } });
   if (await User.exists({ email: address })) return res.status(409).json({ error: { code: "EMAIL_IN_USE", message: "An account already uses that email address." } });
   let user;
   try {
-    user = await User.create({ name, email: address, story: typeof req.body.story === "string" ? req.body.story.trim().slice(0, 180) : "", roles: ["Friend"], passwordHash: await hashPassword(password) });
+    user = await User.create({ name, email: address, story: typeof req.body.story === "string" ? req.body.story.trim().slice(0, 180) : "", roles: ["Friend"], passwordHash: await hashPassword(password), inviteId: invite?._id || null });
   } catch (error) {
     if (error.code === 11000 && error.keyPattern?.email) return res.status(409).json({ error: { code: "EMAIL_IN_USE", message: "An account already uses that email address." } });
     throw error;
+  }
+  if (invite) {
+    const now = new Date();
+    const claimed = await Invite.findOneAndUpdate({ _id: invite._id, status: "pending", expiresAt: { $gt: now } }, { $set: { status: "used", usedBy: user._id, usedAt: now } }, { new: true });
+    if (!claimed) {
+      await User.deleteOne({ _id: user._id });
+      return res.status(409).json({ error: { code: "INVITE_INVALID", message: "This invitation link has already been used or expired." } });
+    }
   }
   const session = await createSession({ user, req, res });
   await recordSecurityEvent({ user, type: "login_success", session: session.session, req, metadata: { method: "register" } });

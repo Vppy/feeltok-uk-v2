@@ -13,6 +13,7 @@ import SocialDashboard from "./components/social-dashboard.jsx";
 import ProfilePage from "./components/profile-page.jsx";
 import SettingsPage from "./components/settings-page.jsx";
 import Avatar from "./components/avatar.jsx";
+import InvitePage from "./components/invite-page.jsx";
 const emotions = [{ name: "Love", key: "love", icon: Heart, desc: "Let someone know they matter." }, { name: "Gratitude", key: "gratitude", icon: Sun, desc: "Notice the good, and say it." }, { name: "Apology", key: "apology", icon: Wind, desc: "Make room for a softer start." }, { name: "Appreciation", key: "appreciation", icon: Star, desc: "Celebrate the little things." }, { name: "Mindfulness", key: "mindfulness", icon: Sparkles, desc: "Pause, breathe, be here." }, { name: "Thank You", key: "thanks", icon: HandHeart, desc: "Send a little warmth back." }], nav = [["/dashboard", "Home", Home], ["/timeline", "Timeline", Activity], ["/chat", "Messages", MessageCircle], ["/mindfulness", "Mindfulness", Wind], ["/calendar", "Calendar", CalendarDays], ["/invite", "Invite a friend", Users], ["/profile", "My profile", User]];
 function go(p) {
   history.pushState({}, "", p);
@@ -1676,332 +1677,6 @@ function Chat() {
     columnNumber: 585
   }, this);
 }
-function Invite({ toast }) {
-  let [code] = useState("FEEL-7K2M"), [email, setEmail] = useState(""), [copied, setCopied] = useState(false);
-  const copy = () => {
-    navigator.clipboard?.writeText("https://feeltok.com/auth?invite=" + code);
-    setCopied(true);
-    toast("Invite link copied \u2014 pass it on with care");
-    setTimeout(() => setCopied(false), 1800);
-  };
-  return /* @__PURE__ */ jsxDEV(Fragment, { children: [
-    /* @__PURE__ */ jsxDEV("div", { className: "page-head", children: [
-      /* @__PURE__ */ jsxDEV("div", { children: [
-        /* @__PURE__ */ jsxDEV("div", { className: "eyebrow orange", children: "A little more connection" }, void 0, false, {
-          fileName: "<stdin>",
-          lineNumber: 12,
-          columnNumber: 358
-        }, this),
-        /* @__PURE__ */ jsxDEV("h1", { className: "page-title serif", children: "Invite a friend." }, void 0, false, {
-          fileName: "<stdin>",
-          lineNumber: 12,
-          columnNumber: 420
-        }, this),
-        /* @__PURE__ */ jsxDEV("span", { className: "muted", children: "FeelTok grows one thoughtful invitation at a time." }, void 0, false, {
-          fileName: "<stdin>",
-          lineNumber: 12,
-          columnNumber: 474
-        }, this)
-      ] }, void 0, true, {
-        fileName: "<stdin>",
-        lineNumber: 12,
-        columnNumber: 353
-      }, this),
-      /* @__PURE__ */ jsxDEV("span", { className: "pill neu-raised", children: "3 invites left" }, void 0, false, {
-        fileName: "<stdin>",
-        lineNumber: 12,
-        columnNumber: 561
-      }, this)
-    ] }, void 0, true, {
-      fileName: "<stdin>",
-      lineNumber: 12,
-      columnNumber: 326
-    }, this),
-    /* @__PURE__ */ jsxDEV("div", { className: "invite-grid", children: [
-      /* @__PURE__ */ jsxDEV(Card, { children: [
-        /* @__PURE__ */ jsxDEV("div", { className: "eyebrow", children: "Your invitation" }, void 0, false, {
-          fileName: "<stdin>",
-          lineNumber: 12,
-          columnNumber: 657
-        }, this),
-        /* @__PURE__ */ jsxDEV("h2", { className: "serif", style: { fontSize: 29, margin: "8px 0" }, children: "Make the first hello." }, void 0, false, {
-          fileName: "<stdin>",
-          lineNumber: 12,
-          columnNumber: 703
-        }, this),
-        /* @__PURE__ */ jsxDEV("p", { className: "muted", children: "This link can be used once. Share it with someone you\u2019d like to feel closer to." }, void 0, false, {
-          fileName: "<stdin>",
-          lineNumber: 12,
-          columnNumber: 788
-        }, this),
-        /* @__PURE__ */ jsxDEV("div", { className: "code-box neu-inset", children: code }, void 0, false, {
-          fileName: "<stdin>",
-          lineNumber: 12,
-          columnNumber: 892
-        }, this),
-        /* @__PURE__ */ jsxDEV("div", { className: "row", style: { flexWrap: "wrap" }, children: [
-          /* @__PURE__ */ jsxDEV(Btn, { kind: "primary", icon: copied ? Check : Copy, onClick: copy, children: copied ? "Copied!" : "Copy invite link" }, void 0, false, {
-            fileName: "<stdin>",
-            lineNumber: 12,
-            columnNumber: 987
-          }, this),
-          /* @__PURE__ */ jsxDEV(Btn, { icon: Link2, onClick: copy, children: "Copy code" }, void 0, false, {
-            fileName: "<stdin>",
-            lineNumber: 12,
-            columnNumber: 1090
-          }, this)
-        ] }, void 0, true, {
-          fileName: "<stdin>",
-          lineNumber: 12,
-          columnNumber: 940
-        }, this),
-        /* @__PURE__ */ jsxDEV("div", { className: "field", style: { marginTop: 24 }, children: [
-          /* @__PURE__ */ jsxDEV("label", { htmlFor: "inviteEmail", children: "Or send by email" }, void 0, false, {
-            fileName: "<stdin>",
-            lineNumber: 12,
-            columnNumber: 1190
-          }, this),
-          /* @__PURE__ */ jsxDEV("div", { className: "row", children: [
-            /* @__PURE__ */ jsxDEV("input", { id: "inviteEmail", className: "input", type: "email", placeholder: "friend@example.com", value: email, onChange: (e) => setEmail(e.target.value) }, void 0, false, {
-              fileName: "<stdin>",
-              lineNumber: 12,
-              columnNumber: 1264
-            }, this),
-            /* @__PURE__ */ jsxDEV(Btn, { icon: Mail, onClick: () => {
-              if (email.includes("@")) {
-                toast("Invitation ready to send");
-                setEmail("");
-              } else toast("Add a valid email address");
-            }, children: "Send" }, void 0, false, {
-              fileName: "<stdin>",
-              lineNumber: 12,
-              columnNumber: 1406
-            }, this)
-          ] }, void 0, true, {
-            fileName: "<stdin>",
-            lineNumber: 12,
-            columnNumber: 1243
-          }, this)
-        ] }, void 0, true, {
-          fileName: "<stdin>",
-          lineNumber: 12,
-          columnNumber: 1144
-        }, this)
-      ] }, void 0, true, {
-        fileName: "<stdin>",
-        lineNumber: 12,
-        columnNumber: 651
-      }, this),
-      /* @__PURE__ */ jsxDEV(Card, { children: [
-        /* @__PURE__ */ jsxDEV("div", { className: "eyebrow", children: "A little keepsake" }, void 0, false, {
-          fileName: "<stdin>",
-          lineNumber: 12,
-          columnNumber: 1585
-        }, this),
-        /* @__PURE__ */ jsxDEV("h3", { className: "serif", style: { fontSize: 24, margin: "8px 0 18px" }, children: "Scan to join" }, void 0, false, {
-          fileName: "<stdin>",
-          lineNumber: 12,
-          columnNumber: 1633
-        }, this),
-        /* @__PURE__ */ jsxDEV("div", { className: "qr", "aria-label": "QR code invite", children: Array.from({ length: 121 }, (_, i) => /* @__PURE__ */ jsxDEV("b", { style: { opacity: (i * 17 + i % 7 * 3) % 11 < 5 ? 1 : 0 } }, i, false, {
-          fileName: "<stdin>",
-          lineNumber: 12,
-          columnNumber: 1794
-        }, this)) }, void 0, false, {
-          fileName: "<stdin>",
-          lineNumber: 12,
-          columnNumber: 1714
-        }, this),
-        /* @__PURE__ */ jsxDEV("p", { className: "small muted", children: "One invite, one new connection." }, void 0, false, {
-          fileName: "<stdin>",
-          lineNumber: 12,
-          columnNumber: 1856
-        }, this)
-      ] }, void 0, true, {
-        fileName: "<stdin>",
-        lineNumber: 12,
-        columnNumber: 1579
-      }, this)
-    ] }, void 0, true, {
-      fileName: "<stdin>",
-      lineNumber: 12,
-      columnNumber: 622
-    }, this),
-    /* @__PURE__ */ jsxDEV(Card, { style: { marginTop: 18 }, children: [
-      /* @__PURE__ */ jsxDEV("div", { className: "between", children: [
-        /* @__PURE__ */ jsxDEV("div", { children: [
-          /* @__PURE__ */ jsxDEV("div", { className: "eyebrow", children: "Your invitations" }, void 0, false, {
-            fileName: "<stdin>",
-            lineNumber: 12,
-            columnNumber: 1990
-          }, this),
-          /* @__PURE__ */ jsxDEV("h3", { className: "serif", style: { fontSize: 25, margin: "6px 0 14px" }, children: "A few doors you\u2019ve opened." }, void 0, false, {
-            fileName: "<stdin>",
-            lineNumber: 12,
-            columnNumber: 2037
-          }, this)
-        ] }, void 0, true, {
-          fileName: "<stdin>",
-          lineNumber: 12,
-          columnNumber: 1985
-        }, this),
-        /* @__PURE__ */ jsxDEV("span", { className: "small muted", children: "1 of 4 used" }, void 0, false, {
-          fileName: "<stdin>",
-          lineNumber: 12,
-          columnNumber: 2138
-        }, this)
-      ] }, void 0, true, {
-        fileName: "<stdin>",
-        lineNumber: 12,
-        columnNumber: 1960
-      }, this),
-      /* @__PURE__ */ jsxDEV("div", { style: { overflowX: "auto" }, children: /* @__PURE__ */ jsxDEV("table", { className: "table", children: [
-        /* @__PURE__ */ jsxDEV("thead", { children: /* @__PURE__ */ jsxDEV("tr", { children: [
-          /* @__PURE__ */ jsxDEV("th", { children: "INVITED" }, void 0, false, {
-            fileName: "<stdin>",
-            lineNumber: 12,
-            columnNumber: 2260
-          }, this),
-          /* @__PURE__ */ jsxDEV("th", { children: "CODE" }, void 0, false, {
-            fileName: "<stdin>",
-            lineNumber: 12,
-            columnNumber: 2276
-          }, this),
-          /* @__PURE__ */ jsxDEV("th", { children: "STATUS" }, void 0, false, {
-            fileName: "<stdin>",
-            lineNumber: 12,
-            columnNumber: 2289
-          }, this),
-          /* @__PURE__ */ jsxDEV("th", { children: "DATE" }, void 0, false, {
-            fileName: "<stdin>",
-            lineNumber: 12,
-            columnNumber: 2304
-          }, this)
-        ] }, void 0, true, {
-          fileName: "<stdin>",
-          lineNumber: 12,
-          columnNumber: 2256
-        }, this) }, void 0, false, {
-          fileName: "<stdin>",
-          lineNumber: 12,
-          columnNumber: 2249
-        }, this),
-        /* @__PURE__ */ jsxDEV("tbody", { children: [
-          /* @__PURE__ */ jsxDEV("tr", { children: [
-            /* @__PURE__ */ jsxDEV("td", { children: "Amelia Rose" }, void 0, false, {
-              fileName: "<stdin>",
-              lineNumber: 12,
-              columnNumber: 2341
-            }, this),
-            /* @__PURE__ */ jsxDEV("td", { children: "FEEL-1H9Q" }, void 0, false, {
-              fileName: "<stdin>",
-              lineNumber: 12,
-              columnNumber: 2361
-            }, this),
-            /* @__PURE__ */ jsxDEV("td", { children: /* @__PURE__ */ jsxDEV("span", { className: "pill", style: { background: "#D6B294" }, children: "Used" }, void 0, false, {
-              fileName: "<stdin>",
-              lineNumber: 12,
-              columnNumber: 2383
-            }, this) }, void 0, false, {
-              fileName: "<stdin>",
-              lineNumber: 12,
-              columnNumber: 2379
-            }, this),
-            /* @__PURE__ */ jsxDEV("td", { children: "May 10" }, void 0, false, {
-              fileName: "<stdin>",
-              lineNumber: 12,
-              columnNumber: 2453
-            }, this)
-          ] }, void 0, true, {
-            fileName: "<stdin>",
-            lineNumber: 12,
-            columnNumber: 2337
-          }, this),
-          /* @__PURE__ */ jsxDEV("tr", { children: [
-            /* @__PURE__ */ jsxDEV("td", { children: "\u2014" }, void 0, false, {
-              fileName: "<stdin>",
-              lineNumber: 12,
-              columnNumber: 2477
-            }, this),
-            /* @__PURE__ */ jsxDEV("td", { children: "FEEL-5N2P" }, void 0, false, {
-              fileName: "<stdin>",
-              lineNumber: 12,
-              columnNumber: 2487
-            }, this),
-            /* @__PURE__ */ jsxDEV("td", { children: /* @__PURE__ */ jsxDEV("span", { className: "pill", style: { background: "rgba(42,26,29,.08)" }, children: "Pending" }, void 0, false, {
-              fileName: "<stdin>",
-              lineNumber: 12,
-              columnNumber: 2509
-            }, this) }, void 0, false, {
-              fileName: "<stdin>",
-              lineNumber: 12,
-              columnNumber: 2505
-            }, this),
-            /* @__PURE__ */ jsxDEV("td", { children: "May 18" }, void 0, false, {
-              fileName: "<stdin>",
-              lineNumber: 12,
-              columnNumber: 2593
-            }, this)
-          ] }, void 0, true, {
-            fileName: "<stdin>",
-            lineNumber: 12,
-            columnNumber: 2473
-          }, this),
-          /* @__PURE__ */ jsxDEV("tr", { children: [
-            /* @__PURE__ */ jsxDEV("td", { children: "\u2014" }, void 0, false, {
-              fileName: "<stdin>",
-              lineNumber: 12,
-              columnNumber: 2617
-            }, this),
-            /* @__PURE__ */ jsxDEV("td", { children: "FEEL-9R4B" }, void 0, false, {
-              fileName: "<stdin>",
-              lineNumber: 12,
-              columnNumber: 2627
-            }, this),
-            /* @__PURE__ */ jsxDEV("td", { children: /* @__PURE__ */ jsxDEV("span", { className: "pill", style: { background: "rgba(42,26,29,.08)" }, children: "Pending" }, void 0, false, {
-              fileName: "<stdin>",
-              lineNumber: 12,
-              columnNumber: 2649
-            }, this) }, void 0, false, {
-              fileName: "<stdin>",
-              lineNumber: 12,
-              columnNumber: 2645
-            }, this),
-            /* @__PURE__ */ jsxDEV("td", { children: "May 19" }, void 0, false, {
-              fileName: "<stdin>",
-              lineNumber: 12,
-              columnNumber: 2733
-            }, this)
-          ] }, void 0, true, {
-            fileName: "<stdin>",
-            lineNumber: 12,
-            columnNumber: 2613
-          }, this)
-        ] }, void 0, true, {
-          fileName: "<stdin>",
-          lineNumber: 12,
-          columnNumber: 2330
-        }, this)
-      ] }, void 0, true, {
-        fileName: "<stdin>",
-        lineNumber: 12,
-        columnNumber: 2224
-      }, this) }, void 0, false, {
-        fileName: "<stdin>",
-        lineNumber: 12,
-        columnNumber: 2192
-      }, this)
-    ] }, void 0, true, {
-      fileName: "<stdin>",
-      lineNumber: 12,
-      columnNumber: 1931
-    }, this)
-  ] }, void 0, true, {
-    fileName: "<stdin>",
-    lineNumber: 12,
-    columnNumber: 324
-  }, this);
-}
 function Profile({ toast }) {
   let [tog, setTog] = useState(() => {
     try {
@@ -2359,7 +2034,8 @@ function Auth({ toast, onAuthenticated }) {
     if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return setAuthError("Enter a valid email address.");
     if (joinPassword.length < 8) return setAuthError("Use at least 8 characters for your password.");
     if (joinPassword !== joinConfirmPassword) return setAuthError("The passwords do not match.");
-    const result = await apiRequest("/auth/register", { method: "POST", body: { name: joinName.trim(), story: joinStory, email, password: joinPassword } });
+    const inviteToken = new URLSearchParams(location.search).get("invite");
+    const result = await apiRequest("/auth/register", { method: "POST", body: { name: joinName.trim(), story: joinStory, email, password: joinPassword, ...(inviteToken ? { inviteToken } : {}) } });
     if (result.error) return setAuthError(result.error.message);
     onAuthenticated?.(result.data?.user);
     setAuthError("");
@@ -2784,7 +2460,7 @@ function App() {
     fileName: "<stdin>",
     lineNumber: 15,
     columnNumber: 836
-  }, this) : path === "/invite" ? /* @__PURE__ */ jsxDEV(Invite, { toast }, void 0, false, {
+  }, this) : path === "/invite" ? /* @__PURE__ */ jsxDEV(InvitePage, { toast }, void 0, false, {
     fileName: "<stdin>",
     lineNumber: 15,
     columnNumber: 868
@@ -2796,7 +2472,7 @@ function App() {
     fileName: "<stdin>",
     lineNumber: 15,
     columnNumber: 933
-  }, this) : path === "/mindfulness" ? /* @__PURE__ */ jsxDEV(Mindfulness, { toast }, void 0, false, {
+  }, this) : path === "/mindfulness" ? /* @__PURE__ */ jsxDEV(Mindfulness, { toast, name: account?.name || "" }, void 0, false, {
     fileName: "<stdin>",
     lineNumber: 15,
     columnNumber: 957

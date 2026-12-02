@@ -2,7 +2,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const mongoose = require("mongoose");
 
-for (const name of ["User", "Notification", "Session", "SecurityEvent", "Activity", "DailyMood", "Friendship", "Invite", "Chat", "Message"]) require("../../models/" + name);
+for (const name of ["User", "Notification", "Session", "SecurityEvent", "Activity", "DailyMood", "MindfulnessSession", "Friendship", "Invite", "Chat", "Message"]) require("../../models/" + name);
 
 test("assigned schemas validate profile, chat and relationship invariants without connecting to MongoDB", async () => {
   const User = mongoose.model("User");
@@ -10,6 +10,7 @@ test("assigned schemas validate profile, chat and relationship invariants withou
   const Friendship = mongoose.model("Friendship");
   const Activity = mongoose.model("Activity");
   const DailyMood = mongoose.model("DailyMood");
+  const MindfulnessSession = mongoose.model("MindfulnessSession");
   const inviteId = new mongoose.Types.ObjectId();
   const user = new User({ name: "Example Person", email: "example@example.com", passwordHash: "hash", inviteId, avatarPosition: { objectPosition: "12% 88%", zoom: 1.5 } });
   await user.validate();
@@ -33,6 +34,10 @@ test("assigned schemas validate profile, chat and relationship invariants withou
   await dailyMood.validate();
   const invalidMood = new DailyMood({ user: user._id, dateKey: "02-12-2026", timezone: "Asia/Kolkata", mood: "Joyful" });
   await assert.rejects(invalidMood.validate(), (error) => Boolean(error.errors.dateKey && error.errors.mood));
+  const mindfulnessSession = new MindfulnessSession({ user: user._id, activity: "Breathing", minutes: 3 });
+  await mindfulnessSession.validate();
+  const invalidMindfulnessSession = new MindfulnessSession({ user: user._id, activity: "Unknown", minutes: 0 });
+  await assert.rejects(invalidMindfulnessSession.validate(), (error) => Boolean(error.errors.activity && error.errors.minutes));
 });
 
 test("message collaboration fields and private conversation settings validate without MongoDB", async () => {
