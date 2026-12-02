@@ -10,6 +10,7 @@ const { buildUserExport } = require("../services/export");
 const { comparePassword, hashPassword, revokeAllSessions, revokeSession } = require("../services/auth");
 const { recordSecurityEvent } = require("../services/security");
 const { areFriends, isBlocked, pair, profileCanBeSeen } = require("../services/privacy");
+const { broadcastPresence, sendPresenceSnapshot, broadcastReadReceiptPreference } = require("../services/chat-privacy");
 const { imageIdFromUrl, imageUrl, assertOwnedImage, cleanupReplacedImage, deleteUserImages, withUserImageLock } = require("../services/image-storage");
 
 const router = express.Router();
@@ -173,6 +174,13 @@ router.patch("/me/privacy", async (req, res) => {
   const privacy = privacyValues(req.body || {});
   if (!Object.keys(privacy).length) throw validationError("At least one privacy setting is required.");
   const user = await User.findByIdAndUpdate(req.auth.user._id, { $set: nestedSet("privacy", privacy) }, { new: true, runValidators: true });
+  const io = req.app.get("io");
+  io?.to("user:" + user._id).emit("privacy:updated", { userId: user._id, privacy: user.privacy });
+  if (privacy.onlineStatus !== undefined || privacy.lastSeen !== undefined) {
+    await broadcastPresence(io, user._id);
+    await sendPresenceSnapshot(io, user._id);
+  }
+  if (privacy.readReceipts !== undefined) await broadcastReadReceiptPreference(io, user._id, privacy.readReceipts);
   res.json({ data: { privacy: user.privacy } });
 });
 
@@ -350,7 +358,9 @@ router.get("/:id", async (req, res) => {
   if (!user) return res.status(404).json({ error: { code: "USER_NOT_FOUND", message: "User not found." } });
   const visible = String(req.auth.user._id) === String(user._id) || user.privacy?.profileVisibility === "everyone" || (user.privacy?.profileVisibility === "friends" && await areFriends(req.auth.user._id, user._id));
   if (!visible || isBlocked(req.auth.user, user._id) || isBlocked(user, req.auth.user._id)) return res.status(403).json({ error: { code: "PROFILE_PRIVATE", message: "This profile is not available to you." } });
-  res.json({ data: { user: safeProfile(user) } });
+  const friendship = String(req.auth.user._id) === String(user._id) ? null : await Friendship.findOne({ $or: [{ userA: req.auth.user._id, userB: user._id }, { userA: user._id, userB: req.auth.user._id }] }).select("status").lean();
+  const friendshipStatus = String(req.auth.user._id) === String(user._id) ? "self" : friendship?.status === "accepted" ? "friends" : friendship?.status === "pending" ? "pending" : "not-friends";
+  res.json({ data: { user: { ...safeProfile(user), friendshipStatus } } });
 });
 
 module.exports = router;

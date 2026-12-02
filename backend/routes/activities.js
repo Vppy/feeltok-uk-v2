@@ -139,7 +139,6 @@ router.post("/:id/acknowledge", async (req, res) => {
 router.patch("/:id", async (req, res) => {
   const item = await Activity.findOne({ _id: objectId(req.params.id), sender: req.auth.user._id });
   if (!item) return res.status(404).json({ error: { code: "ACTIVITY_NOT_FOUND", message: "Feeling not found." } });
-  if (item.createdAt < new Date(Date.now() - 15 * 60 * 1000)) return res.status(409).json({ error: { code: "ACTIVITY_EDIT_EXPIRED", message: "This feeling can no longer be edited." } });
   if (req.body.message !== undefined) item.message = requireString(req.body.message, "Message", { max: 1200 });
   item.editedAt = new Date();
   await item.save();

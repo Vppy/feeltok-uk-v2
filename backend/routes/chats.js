@@ -8,6 +8,7 @@ const { objectId, pagination, requireString, validationError, dateValue, plainOb
 const { areFriends, canInteract, friendshipBetween, isBlocked } = require("../services/privacy");
 const { createNotification } = require("../services/notifications");
 const { assertOwnedAttachment } = require("../services/image-storage");
+const { filterReadBy, readableReceiptUsers, visiblePresence } = require("../services/chat-privacy");
 
 const router = express.Router();
 const EMOTION_KEYS = { love: "Love", gratitude: "Gratitude", apology: "Apology", appreciation: "Appreciation", mindfulness: "Mindfulness", thanks: "Thank You" };
@@ -17,20 +18,21 @@ function participant(chat, userId) {
   return chat.participants.some((id) => String(id._id || id) === String(userId));
 }
 
-function messagePayload(message, pin = null) {
-  return { id: message._id, chat: message.chat, clientId: message.clientId, sender: message.sender, body: message.deletedAt ? "This message was deleted." : message.body, emotion: message.emotion, attachment: message.deletedAt ? null : message.attachment, replyTo: message.replyTo, forwardedFrom: message.forwardedFrom, editedAt: message.editedAt, deletedAt: message.deletedAt, reactions: message.reactions || [], deliveredAt: message.deliveredAt, readBy: message.readBy, createdAt: message.createdAt, pinned: Boolean(pin), pinnedAt: pin?.pinnedAt || null };
+function messagePayload(message, pin = null, readableIds = null) {
+  return { id: message._id, chat: message.chat, clientId: message.clientId, sender: message.sender, body: message.deletedAt ? "This message was deleted." : message.body, emotion: message.emotion, attachment: message.deletedAt ? null : message.attachment, replyTo: message.replyTo, forwardedFrom: message.forwardedFrom, editedAt: message.editedAt, deletedAt: message.deletedAt, reactions: message.reactions || [], deliveredAt: message.deliveredAt, readBy: filterReadBy(message.readBy, readableIds), createdAt: message.createdAt, pinned: Boolean(pin), pinnedAt: pin?.pinnedAt || null };
 }
 
-async function pinnedMessagesPayload(chat) {
+async function pinnedMessagesPayload(chat, readableIds = null) {
   const refs = Array.isArray(chat?.pinnedMessages) ? chat.pinnedMessages : [];
   if (!refs.length) return [];
+  if (!readableIds) readableIds = await readableReceiptUsers(chat.participants);
   const ids = refs.map((ref) => ref.message);
   const rows = await Message.find({ _id: { $in: ids }, chat: chat._id, deletedAt: null }).sort({ createdAt: -1 }).populate("sender", "name avatarUrl").populate({ path: "replyTo", select: "body sender deletedAt", populate: { path: "sender", select: "name avatarUrl" } }).lean();
   const byId = new Map(rows.map((row) => [String(row._id), row]));
   return refs.map((ref) => {
     const message = byId.get(String(ref.message));
     if (!message) return null;
-    return { message: messagePayload(message, ref), pinnedAt: ref.pinnedAt, pinnedBy: ref.pinnedBy };
+    return { message: messagePayload(message, ref, readableIds), pinnedAt: ref.pinnedAt, pinnedBy: ref.pinnedBy };
   }).filter(Boolean).sort((a, b) => new Date(b.pinnedAt || 0) - new Date(a.pinnedAt || 0));
 }
 
@@ -91,6 +93,8 @@ async function hasOtherSocket(io, room, userId) {
 
 async function emitConversationUpdate(io, chat, message) {
   if (!io || !chat?.participants?.length || !message) return;
+  const readableIds = await readableReceiptUsers(chat.participants);
+  const safeMessage = { ...message, readBy: filterReadBy(message.readBy, readableIds) };
   const updates = await Promise.all(chat.participants.map(async (userId) => ({
     userId: String(userId),
     unreadCount: await Message.countDocuments({ chat: chat._id, sender: { $ne: userId }, "readBy.user": { $ne: userId } })
@@ -99,9 +103,9 @@ async function emitConversationUpdate(io, chat, message) {
     io.to("user:" + update.userId).emit("conversation:updated", {
       chat: chat._id,
       chatId: chat._id,
-      message,
-      lastMessage: message,
-      lastMessageAt: message.createdAt,
+      message: safeMessage,
+      lastMessage: safeMessage,
+      lastMessageAt: safeMessage.createdAt,
       unreadCount: update.unreadCount
     });
   }
@@ -110,7 +114,7 @@ async function emitConversationUpdate(io, chat, message) {
 router.use(requireDatabase, authenticate);
 
 router.get("/", async (req, res) => {
-  const chats = await Chat.find({ participants: req.auth.user._id }).sort({ lastMessageAt: -1, updatedAt: -1 }).populate("participants", "name avatarUrl status").lean();
+  const chats = await Chat.find({ participants: req.auth.user._id }).sort({ lastMessageAt: -1, updatedAt: -1 }).populate("participants", "name avatarUrl status lastSeenAt privacy blockedUsers").lean();
   const directIds = [...new Set(chats.filter((chat) => !chat.group).flatMap((chat) => chat.participants.filter((person) => String(person._id) !== String(req.auth.user._id)).map((person) => String(person._id))))];
   const directUsers = directIds.length ? await User.find({ _id: { $in: directIds } }).select("privacy blockedUsers").lean() : [];
   const directById = new Map(directUsers.map((user) => [String(user._id), user]));
@@ -119,12 +123,21 @@ router.get("/", async (req, res) => {
       Message.findOne({ chat: chat._id }).sort({ createdAt: -1 }).populate("sender", "name avatarUrl").lean(),
       Message.countDocuments({ chat: chat._id, sender: { $ne: req.auth.user._id }, "readBy.user": { $ne: req.auth.user._id } })
     ]);
-    chat.lastMessage = lastMessage ? messagePayload(lastMessage) : null;
+    const readableIds = await readableReceiptUsers(chat.participants);
+    chat.lastMessage = lastMessage ? messagePayload(lastMessage, null, readableIds) : null;
     chat.unreadCount = unreadCount;
     const ownSettings = chat.settings?.find((row) => String(row.user) === String(req.auth.user._id));
     chat.mySettings = settingsPayload(ownSettings);
     const other = chat.group ? null : directById.get(String(chat.participants.find((person) => String(person._id) !== String(req.auth.user._id))?._id));
     chat.relationship = chat.group ? null : await relationshipPayload(req.auth.user, other);
+    const io = req.app.get("io");
+    chat.participants = await Promise.all(chat.participants.map(async (person) => ({
+      _id: person._id,
+      name: person.name,
+      avatarUrl: person.avatarUrl,
+      status: person.status,
+      presence: await visiblePresence(io, req.auth.user._id, person)
+    })));
     delete chat.settings;
   }));
   res.json({ data: { chats } });
@@ -178,9 +191,10 @@ router.get("/:id/messages", async (req, res) => {
   const rows = await Message.find(query).sort({ createdAt: -1 }).limit(limit + 1).populate("sender", "name avatarUrl").populate({ path: "replyTo", select: "body sender deletedAt", populate: { path: "sender", select: "name avatarUrl" } }).lean();
   const hasMore = rows.length > limit;
   const items = rows.slice(0, limit);
-  const pinnedMessages = await pinnedMessagesPayload(chat);
+  const readableIds = await readableReceiptUsers(chat.participants);
+  const pinnedMessages = await pinnedMessagesPayload(chat, readableIds);
   const pinsById = new Map(pinnedMessages.map((pin) => [String(pin.message.id), pin]));
-  res.json({ data: { items: items.reverse().map((item) => messagePayload(item, pinsById.get(String(item._id)))), pinnedMessages, nextCursor: hasMore ? rows[limit - 1].createdAt.toISOString() : null } });
+  res.json({ data: { items: items.reverse().map((item) => messagePayload(item, pinsById.get(String(item._id)), readableIds)), pinnedMessages, nextCursor: hasMore ? rows[limit - 1].createdAt.toISOString() : null } });
 });
 
 router.post("/:id/messages", async (req, res) => {
@@ -189,7 +203,8 @@ router.post("/:id/messages", async (req, res) => {
   if (!(await privateInteractionAllowed(chat, req.auth.user))) return chatAccessError(res);
   const clientId = requireString(req.body.clientId || String(Date.now()), "Client id", { max: 100 });
   const existing = await Message.findOne({ chat: chat._id, sender: req.auth.user._id, clientId }).populate("sender", "name avatarUrl");
-  if (existing) return res.json({ data: messagePayload(existing) });
+  const readableIds = await readableReceiptUsers(chat.participants);
+  if (existing) return res.json({ data: messagePayload(existing, null, readableIds) });
   const attachment = req.body.attachment ? await assertOwnedAttachment({ url: req.body.attachment.url, userId: req.auth.user._id, purpose: "message" }) : undefined;
   const replyTo = req.body.replyTo ? objectId(req.body.replyTo, "Reply message id") : null;
   if (replyTo && !(await Message.exists({ _id: replyTo, chat: chat._id, deletedAt: null }))) throw validationError("The message being replied to was not found in this conversation.");
@@ -203,8 +218,9 @@ router.post("/:id/messages", async (req, res) => {
     const settings = chat.settings.find((row) => String(row.user) === String(recipient._id));
     if (!activeMute(settings)) await createNotification({ app: req.app, user: recipient, actor: req.auth.user, kind: "message", entityId: chat._id, title: "New message", body: req.auth.user.name + " sent you a message." });
   }
-  req.app.get("io")?.to("chat:" + chat._id).emit("message:new", messagePayload(populated));
-  res.status(201).json({ data: messagePayload(populated) });
+  const payload = messagePayload(populated, null, readableIds);
+  req.app.get("io")?.to("chat:" + chat._id).emit("message:new", payload);
+  res.status(201).json({ data: payload });
 });
 
 router.patch("/:id/messages/:messageId", async (req, res) => {
@@ -216,7 +232,8 @@ router.patch("/:id/messages/:messageId", async (req, res) => {
   item.body = requireString(req.body.body, "Message", { max: 4000 }); item.editedAt = new Date(); await item.save();
   const populated = await Message.findById(item._id).populate("sender", "name avatarUrl").populate({ path: "replyTo", select: "body sender deletedAt", populate: { path: "sender", select: "name avatarUrl" } });
   const pin = (chat.pinnedMessages || []).find((ref) => String(ref.message) === String(item._id));
-  const payload = messagePayload(populated, pin); req.app.get("io")?.to("chat:" + chat._id).emit("message:updated", payload); res.json({ data: payload });
+  const readableIds = await readableReceiptUsers(chat.participants);
+  const payload = messagePayload(populated, pin, readableIds); req.app.get("io")?.to("chat:" + chat._id).emit("message:updated", payload); res.json({ data: payload });
 });
 
 router.delete("/:id/messages/:messageId", async (req, res) => {
@@ -227,8 +244,9 @@ router.delete("/:id/messages/:messageId", async (req, res) => {
   item.deletedAt = new Date(); item.attachment = undefined; item.body = "This message was deleted."; await item.save();
   const wasPinned = (chat.pinnedMessages || []).some((ref) => String(ref.message) === String(item._id));
   if (wasPinned) { chat.pinnedMessages = (chat.pinnedMessages || []).filter((ref) => String(ref.message) !== String(item._id)); await chat.save(); }
-  const payload = messagePayload(item); req.app.get("io")?.to("chat:" + chat._id).emit("message:updated", payload);
-  if (wasPinned) req.app.get("io")?.to("chat:" + chat._id).emit("message:pinned", { chat: chat._id, messageId: item._id, pinned: false, pinnedMessages: await pinnedMessagesPayload(chat) });
+  const readableIds = await readableReceiptUsers(chat.participants);
+  const payload = messagePayload(item, null, readableIds); req.app.get("io")?.to("chat:" + chat._id).emit("message:updated", payload);
+  if (wasPinned) req.app.get("io")?.to("chat:" + chat._id).emit("message:pinned", { chat: chat._id, messageId: item._id, pinned: false, pinnedMessages: await pinnedMessagesPayload(chat, readableIds) });
   res.json({ data: payload });
 });
 
@@ -284,7 +302,7 @@ router.post("/:id/messages/:messageId/reactions", async (req, res) => {
   if (sameReaction) item.reactions.splice(current, 1);
   else if (current >= 0) { item.reactions[current].emotion = emoji === null ? reaction : null; item.reactions[current].emoji = emoji; }
   else item.reactions.push({ user: req.auth.user._id, emotion: emoji === null ? reaction : null, emoji });
-  await item.save(); const payload = messagePayload(item); req.app.get("io")?.to("chat:" + chat._id).emit("message:updated", payload); res.json({ data: payload });
+  await item.save(); const readableIds = await readableReceiptUsers(chat.participants); const payload = messagePayload(item, null, readableIds); req.app.get("io")?.to("chat:" + chat._id).emit("message:updated", payload); res.json({ data: payload });
 });
 
 router.post("/:id/messages/:messageId/forward", async (req, res) => {
@@ -296,11 +314,12 @@ router.post("/:id/messages/:messageId/forward", async (req, res) => {
   const clientId = requireString(req.body.clientId || String(Date.now()), "Client id", { max: 100 });
   const attachment = source.attachment || undefined;
   const existing = await Message.findOne({ chat: targetChat._id, sender: req.auth.user._id, clientId }).populate("sender", "name avatarUrl");
-  if (existing) return res.json({ data: messagePayload(existing) });
+  const readableIds = await readableReceiptUsers(targetChat.participants);
+  if (existing) return res.json({ data: messagePayload(existing, null, readableIds) });
   const forwarded = await Message.create({ chat: targetChat._id, sender: req.auth.user._id, clientId, body: source.body, emotion: source.emotion, attachment, forwardedFrom: source._id });
   if (await hasOtherSocket(req.app.get("io"), "chat:" + targetChat._id, req.auth.user._id)) { forwarded.deliveredAt = new Date(); await forwarded.save(); }
   targetChat.lastMessageAt = forwarded.createdAt; await targetChat.save();
-  const populated = await Message.findById(forwarded._id).populate("sender", "name avatarUrl").populate({ path: "replyTo", select: "body sender deletedAt", populate: { path: "sender", select: "name avatarUrl" } }); const payload = messagePayload(populated);
+  const populated = await Message.findById(forwarded._id).populate("sender", "name avatarUrl").populate({ path: "replyTo", select: "body sender deletedAt", populate: { path: "sender", select: "name avatarUrl" } }); const payload = messagePayload(populated, null, readableIds);
   const io = req.app.get("io");
   io?.to("chat:" + targetChat._id).emit("message:new", payload);
   await emitConversationUpdate(io, targetChat, payload);
@@ -317,7 +336,7 @@ router.post("/:id/read", async (req, res) => {
   if (!chat || !participant(chat, req.auth.user._id)) return res.status(404).json({ error: { code: "CHAT_NOT_FOUND", message: "Chat not found." } });
   if (!(await privateInteractionAllowed(chat, req.auth.user))) return chatAccessError(res);
   const ids = Array.isArray(req.body.messageIds) ? req.body.messageIds.map((id) => objectId(id, "Message id")) : [];
-  if (ids.length && req.auth.user.privacy?.readReceipts !== false) {
+  if (ids.length) {
     const unread = await Message.find({ _id: { $in: ids }, chat: chat._id, sender: { $ne: req.auth.user._id }, "readBy.user": { $ne: req.auth.user._id } }).select("_id").lean();
     if (unread.length) await Message.updateMany({ _id: { $in: unread.map((row) => row._id) } }, { $push: { readBy: { user: req.auth.user._id, readAt: new Date() } } });
   }

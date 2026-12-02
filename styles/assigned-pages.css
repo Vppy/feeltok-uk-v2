@@ -451,6 +451,21 @@
 .messages-page .message-react-select select,
 .messages-page .message-react-select select option { color: #2A1A1D; background-color: #FFF9F2; }
 .messages-page .message-reaction-wrap { position: relative; display: inline-flex; align-items: center; }
+.messages-page .message-reaction-badge-wrap { position: relative; }
+.messages-page .message-reaction-badge-wrap > .message-reaction { display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-width: 30px; min-height: 26px; padding: 3px 8px; border: 1px solid #E8C2A8; border-radius: 999px; background: #FFF9F2; color: #68454A; font: inherit; font-family: "Apple Color Emoji", "Segoe UI Emoji", sans-serif; font-size: 16px; line-height: 1; cursor: pointer; }
+.messages-page .message-reaction-badge-wrap > .message-reaction:hover,
+.messages-page .message-reaction-badge-wrap > .message-reaction[aria-expanded="true"] { border-color: #C9868D; background: #FFF0F1; }
+.messages-page .message-reaction-count { font-family: var(--font-ui, system-ui, sans-serif); font-size: 10px; line-height: 1; }
+.messages-page .message-reaction-popover { position: absolute; z-index: 20; left: 0; bottom: calc(100% + 8px); display: grid; gap: 9px; width: min(230px, calc(100vw - 40px)); max-height: min(280px, calc(100vh - 32px)); overflow-y: auto; padding: 11px; border: 1px solid #EEDDD0; border-radius: 14px; background: rgba(255, 252, 248, .98); box-shadow: 0 12px 28px rgba(42, 26, 29, .18); color: #2A1A1D; }
+.messages-page .message.mine .message-reaction-popover { right: 0; left: auto; }
+.messages-page .message-reaction-popover-head { display: flex; align-items: center; gap: 7px; padding-bottom: 7px; border-bottom: 1px solid #F1E1D5; color: #8A4D54; font-size: 11px; }
+.messages-page .message-reaction-popover-emoji { font-family: "Apple Color Emoji", "Segoe UI Emoji", sans-serif; font-size: 18px; line-height: 1; }
+.messages-page .message-reaction-popover-users { display: grid; gap: 5px; }
+.messages-page .message-reaction-popover-user { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 3px 2px; color: #503B3F; font-size: 11px; font-weight: 700; }
+.messages-page .message-reaction-popover-user .avatar { width: 25px; height: 25px; font-size: 9px; }
+.messages-page .message-reaction-remove { min-height: 30px; padding: 6px 8px; border: 1px solid #EEDDD0; border-radius: 9px; background: #FFF5F7; color: #A2646A; font-size: 10px; font-weight: 700; cursor: pointer; }
+.messages-page .message-reaction-remove:hover { border-color: #C9868D; background: #FDEDEF; color: #8A4D54; }
+.messages-page .message-reaction-remove:disabled { opacity: .58; cursor: default; }
 .messages-page .message-react-trigger { display: inline-grid; place-items: center; width: 32px; height: 32px; border: 1px solid #F1E1D5; border-radius: 10px; background: #FFF9F2; color: #68454A; cursor: pointer; }
 .messages-page .message-reaction-picker { position: absolute; z-index: 15; left: 0; bottom: calc(100% + 8px); display: grid; grid-template-columns: repeat(9, 34px); gap: 2px; width: max-content; max-width: min(326px, calc(100vw - 48px)); max-height: 220px; overflow-y: auto; padding: 8px; border: 1px solid #F1E1D5; border-radius: 16px; background: #FFFDF9; box-shadow: 0 8px 24px rgba(42, 26, 29, .18); }
 .messages-page .message.mine .message-reaction-picker { left: auto; right: 0; }
@@ -524,6 +539,19 @@
 
 /* Final Timeline polish: shared edges, readable cards and predictable controls. */
 .social-timeline.timeline-page { width: 100%; max-width: 1120px; margin-inline: auto; gap: 18px; }
+.timeline-with-profile { width: min(100%, 1120px); align-self: center; min-width: 0; }
+.timeline-with-profile > .social-timeline.timeline-page { width: 100%; max-width: none; margin-inline: 0; }
+.timeline-with-profile.profile-open { display: grid; grid-template-columns: minmax(0, 1fr) minmax(300px, 380px); align-items: start; gap: 24px; }
+.timeline-profile-preview { position: sticky; top: 24px; z-index: 4; overflow: hidden; max-height: calc(100vh - 48px); padding: 0 0 20px; }
+.timeline-profile-preview-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 18px 22px 14px; }
+.timeline-profile-preview .public-profile-cover { min-height: 140px; }
+.timeline-profile-preview .public-profile-identity { padding-inline: 22px; }
+.timeline-profile-preview .public-profile-identity h2 { margin: 3px 0 4px; font-size: 28px; }
+.timeline-profile-preview .public-profile-identity p { margin: 0; }
+.timeline-profile-friendship { display: inline-flex; margin-top: 9px; padding: 5px 10px; border-radius: 999px; background: #FFF5F7; color: #8A4D54; font-size: 11px; font-weight: 700; }
+.timeline-profile-meta { display: grid; gap: 6px; padding: 16px 22px 0; color: #8A6D6F; font-size: 12px; }
+.timeline-profile-actions { display: flex; padding: 18px 22px 0; }
+.timeline-profile-actions .btn { width: 100%; justify-content: center; }
 .timeline-page-head { min-height: 74px; align-items: center; padding: 0; }
 .timeline-page-head .eyebrow { margin-bottom: 5px; }
 .timeline-page-head .page-title { margin: 0 0 4px; font-size: clamp(30px, 3vw, 36px); line-height: 1.12; }
@@ -568,6 +596,17 @@
   .timeline-card { padding: 16px; }
   .timeline-card > .timeline-actions { align-items: flex-start; }
   .timeline-card .timeline-actions > .row { justify-content: flex-start; }
+}
+
+@media (max-width: 900px) {
+  .timeline-with-profile.profile-open { display: block; }
+  .timeline-with-profile.profile-open > .social-timeline.timeline-page { width: 100%; }
+  .timeline-profile-preview { position: fixed; inset: 0 0 0 auto; width: min(92vw, 400px); max-height: none; border-radius: 24px 0 0 24px; overflow-y: auto; box-shadow: -18px 0 42px rgba(42,26,29,.18); animation: timeline-profile-slide-in .2s ease-out; }
+}
+
+@keyframes timeline-profile-slide-in {
+  from { opacity: 0; transform: translateX(18px); }
+  to { opacity: 1; transform: translateX(0); }
 }
 
 @media (max-width: 420px) {

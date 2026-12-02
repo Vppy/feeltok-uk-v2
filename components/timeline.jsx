@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Bookmark, BookmarkCheck, Check, Heart, ImagePlus, MoreHorizontal, Plus, RotateCw, Search, Send, Trash2, UserRound, X } from "lucide-react";
-import { acknowledgeActivity, apiErrorMessage, assetUrl, deleteActivity, getActivitiesResult, getFriendsResult, getProfileResult, sendFeeling, toggleActivitySaved, updateActivity, uploadAttachment } from "../lib/api.ts";
+import { acknowledgeActivity, apiErrorMessage, assetUrl, createChat, deleteActivity, getActivitiesResult, getChatsResult, getFriendsResult, getProfileResult, getUserProfileResult, sendFeeling, toggleActivitySaved, updateActivity, uploadAttachment } from "../lib/api.ts";
 import { connectFeelSocket } from "../lib/socket.ts";
 import Avatar from "./avatar.jsx";
 import FriendDiscovery from "./friend-discovery.jsx";
@@ -9,12 +9,6 @@ const h = React.createElement;
 const emotions = ["Love", "Gratitude", "Apology", "Appreciation", "Mindfulness", "Thank You"];
 const colors = { Love: "#A2646A", Gratitude: "#D6B294", Apology: "#F3C4C6", Appreciation: "#C9868D", Mindfulness: "#B89A7A", "Thank You": "#E6A4A8" };
 
-function go(path) {
-  history.pushState({}, "", path);
-  dispatchEvent(new PopStateEvent("popstate"));
-  scrollTo(0, 0);
-}
-
 function SocialTimeline({ toast }) {
   const params = new URLSearchParams(location.search);
   const activityTarget = params.get("activityId");
@@ -22,7 +16,7 @@ function SocialTimeline({ toast }) {
   const loadRef = useRef(null);
   const [items, setItems] = useState([]), [friends, setFriends] = useState([]), [friendsError, setFriendsError] = useState(""), [me, setMe] = useState(""), [error, setError] = useState(""), [loading, setLoading] = useState(true), [cursor, setCursor] = useState(""), [more, setMore] = useState(false);
   const [direction, setDirection] = useState(""), [emotion, setEmotion] = useState(emotions.includes(params.get("emotion")) ? params.get("emotion") : ""), [friend, setFriend] = useState(""), [search, setSearch] = useState(""), [from, setFrom] = useState(""), [to, setTo] = useState(""), [savedOnly, setSavedOnly] = useState(false);
-  const [compose, setCompose] = useState(false), [selectedEmotion, setSelectedEmotion] = useState("Love"), [recipient, setRecipient] = useState(""), [audience, setAudience] = useState("individual"), [selectedRecipients, setSelectedRecipients] = useState([]), [friendSearch, setFriendSearch] = useState(""), [message, setMessage] = useState(""), [attachmentFile, setAttachmentFile] = useState(null), [preview, setPreview] = useState(""), [busy, setBusy] = useState(false), [uploading, setUploading] = useState(false), [editing, setEditing] = useState(""), [editText, setEditText] = useState(""), [menuOpen, setMenuOpen] = useState(""), [deleteTarget, setDeleteTarget] = useState(null);
+  const [compose, setCompose] = useState(false), [selectedEmotion, setSelectedEmotion] = useState("Love"), [recipient, setRecipient] = useState(""), [audience, setAudience] = useState("individual"), [selectedRecipients, setSelectedRecipients] = useState([]), [friendSearch, setFriendSearch] = useState(""), [message, setMessage] = useState(""), [attachmentFile, setAttachmentFile] = useState(null), [preview, setPreview] = useState(""), [busy, setBusy] = useState(false), [uploading, setUploading] = useState(false), [editing, setEditing] = useState(""), [editText, setEditText] = useState(""), [menuOpen, setMenuOpen] = useState(""), [deleteTarget, setDeleteTarget] = useState(null), [profilePreview, setProfilePreview] = useState(null), [profileLoading, setProfileLoading] = useState(false);
 
   useEffect(() => { if (!attachmentFile) { setPreview(""); return; } const url = URL.createObjectURL(attachmentFile); setPreview(url); return () => URL.revokeObjectURL(url); }, [attachmentFile]);
 
@@ -66,7 +60,34 @@ function SocialTimeline({ toast }) {
     document.addEventListener("mousedown", close); return () => document.removeEventListener("mousedown", close);
   }, [menuOpen]);
 
-  const openProfile = (userId) => { if (!userId) return; go(String(userId) === String(me) ? "/profile" : `/profile?user=${encodeURIComponent(userId)}`); };
+  const profileId = (person) => person?.id || person?._id;
+  const openProfile = async (userId) => {
+    const id = String(userId || "");
+    if (!id || id === String(me) || profileLoading) return;
+    setProfileLoading(true);
+    const result = await getUserProfileResult(id);
+    setProfileLoading(false);
+    if (result.error) return toast?.(apiErrorMessage(result));
+    setProfilePreview(result.data?.user || null);
+  };
+  const openConversation = async () => {
+    const userId = String(profilePreview?.id || profilePreview?._id || "");
+    if (!userId || busy) return;
+    setBusy(true);
+    const chatsResult = await getChatsResult();
+    if (chatsResult.error) { setBusy(false); return toast?.(apiErrorMessage(chatsResult)); }
+    let chat = (chatsResult.data?.chats || []).find((item) => !item.group && (item.participants || []).some((person) => String(person._id || person.id || person) === userId));
+    if (!chat) {
+      const created = await createChat({ participantIds: [userId] });
+      if (created.error) { setBusy(false); return toast?.(apiErrorMessage(created)); }
+      chat = created.data?.chat;
+    }
+    setBusy(false);
+    if (!chat?._id) return toast?.("The conversation could not be opened. Please try again.");
+    history.pushState({}, "", `/chat?conversation=${chat._id}`);
+    dispatchEvent(new PopStateEvent("popstate"));
+    scrollTo(0, 0);
+  };
   const send = async (event) => {
     event.preventDefault();
     const eligible = new Set(friends.map((person) => String(person._id)));
@@ -105,20 +126,21 @@ function SocialTimeline({ toast }) {
   const toggleRecipient = (id) => setSelectedRecipients((old) => old.includes(String(id)) ? old.filter((value) => value !== String(id)) : [...new Set([...old, String(id)])]);
   const selectAllFriends = () => setSelectedRecipients([...new Set(friends.map((person) => String(person._id)))]);
   const clearSelection = () => setSelectedRecipients([]);
-  const profileButton = (person, className = "avatar timeline-avatar") => h("button", { type: "button", className: "timeline-profile-link", onClick: () => openProfile(person?.id), "aria-label": `View ${person?.name || "profile"} profile` }, h(Avatar, { className, name: person?.name || "Member", src: person?.avatarUrl }));
-  const profileName = (person) => h("button", { type: "button", className: "timeline-name-link", onClick: () => openProfile(person?.id) }, person?.name || "Member");
+  const profileButton = (person, className = "avatar timeline-avatar") => h("button", { type: "button", className: "timeline-profile-link", onClick: () => openProfile(profileId(person)), "aria-label": `View ${person?.name || "profile"} profile` }, h(Avatar, { className, name: person?.name || "Member", src: person?.avatarUrl }));
+  const profileName = (person) => h("button", { type: "button", className: "timeline-name-link", onClick: () => openProfile(profileId(person)) }, person?.name || "Member");
   const menuProfileIcon = (person) => h(Avatar, { className: "avatar timeline-menu-avatar", name: person?.name || "Member", src: person?.avatarUrl });
 
   const cards = items.map((item) => {
-    const own = String(item.sender?.id) === String(me), received = String(item.recipient?.id) === String(me), canEdit = own && Date.now() - new Date(item.createdAt).getTime() <= 900000;
+    const own = String(item.sender?.id) === String(me), received = String(item.recipient?.id) === String(me), canEdit = own;
+    const acknowledgedBeforeEdit = item.acknowledgedAt && item.editedAt && new Date(item.editedAt).getTime() > new Date(item.acknowledgedAt).getTime();
     const menuItems = own ? [
       canEdit && h("button", { type: "button", role: "menuitem", key: "edit", onClick: () => { setEditing(item.id); setEditText(item.message); setMenuOpen(""); } }, h(UserRound, { size: 14 }), "Edit feeling"),
-      h("button", { type: "button", role: "menuitem", key: "profile", onClick: () => openProfile(item.recipient?.id) }, menuProfileIcon(item.recipient), "View recipient profile"),
+      h("button", { type: "button", role: "menuitem", key: "profile", onClick: () => openProfile(profileId(item.recipient)) }, menuProfileIcon(item.recipient), "View recipient profile"),
       h("button", { type: "button", role: "menuitem", key: "save", onClick: () => toggleSaved(item) }, item.isSaved ? h(BookmarkCheck, { size: 14 }) : h(Bookmark, { size: 14 }), item.isSaved ? "Unsave feeling" : "Save feeling"),
       h("button", { type: "button", role: "menuitem", key: "delete", className: "danger", onClick: () => remove(item) }, h(Trash2, { size: 14 }), "Delete feeling")
     ].filter(Boolean) : received ? [
-      h("button", { type: "button", role: "menuitem", key: "profile", onClick: () => openProfile(item.sender?.id) }, menuProfileIcon(item.sender), "View sender profile"),
-      h("button", { type: "button", role: "menuitem", key: "ack", disabled: Boolean(item.acknowledgedAt), onClick: () => ack(item) }, h(Check, { size: 14 }), item.acknowledgedAt ? "Acknowledged" : "Acknowledge feeling"),
+      h("button", { type: "button", role: "menuitem", key: "profile", onClick: () => openProfile(profileId(item.sender)) }, menuProfileIcon(item.sender), "View sender profile"),
+      h("button", { type: "button", role: "menuitem", key: "ack", disabled: Boolean(item.acknowledgedAt), onClick: () => ack(item) }, h(Check, { size: 14 }), item.acknowledgedAt ? (acknowledgedBeforeEdit ? "Acknowledged before edit" : "Acknowledged") : "Acknowledge feeling"),
       h("button", { type: "button", role: "menuitem", key: "reply", onClick: () => reply(item) }, h(Send, { size: 14 }), "Reciprocate feeling"),
       h("button", { type: "button", role: "menuitem", key: "save", onClick: () => toggleSaved(item) }, item.isSaved ? h(BookmarkCheck, { size: 14 }) : h(Bookmark, { size: 14 }), item.isSaved ? "Unsave feeling" : "Save feeling")
     ] : [];
@@ -127,7 +149,7 @@ function SocialTimeline({ toast }) {
       h("div", { className: "timeline-card-menu post-menu-wrap", "data-activity-menu": item.id }, h("button", { type: "button", className: "icon-btn timeline-menu-trigger", onClick: (event) => { event.stopPropagation(); setMenuOpen(menuOpen === item.id ? "" : item.id); }, "aria-label": "Activity actions", "aria-haspopup": "menu", "aria-expanded": menuOpen === item.id }, h(MoreHorizontal, { size: 18 })), menuOpen === item.id && h("div", { className: "post-menu timeline-activity-menu", role: "menu" }, menuItems)),
       item.message.trim() && h("p", null, item.message),
       item.attachment?.url && h("img", { src: assetUrl(item.attachment.url), alt: "Feeling attachment", className: "activity-attachment" }),
-      h("div", { className: "between timeline-actions" }, h("small", { className: "muted" }, item.acknowledgedAt ? "Acknowledged" : received ? "For you" : "Awaiting acknowledgement"), h("span", { className: "timeline-save-status" }, item.isSaved ? h(BookmarkCheck, { size: 14 }) : null)));
+      h("div", { className: "between timeline-actions" }, h("small", { className: "muted" }, item.acknowledgedAt ? (acknowledgedBeforeEdit ? "Acknowledged before edit" : "Acknowledged") : received ? "For you" : "Awaiting acknowledgement"), h("span", { className: "timeline-save-status" }, item.isSaved ? h(BookmarkCheck, { size: 14 }) : null)));
   });
 
   const friendSelector = h("div", { className: "timeline-friend-selector", role: "group", "aria-label": "Choose selected friends" },
@@ -152,8 +174,16 @@ function SocialTimeline({ toast }) {
   const editItem = items.find((item) => String(item.id) === String(editing));
   const editDialog = editItem && h("div", { className: "timeline-modal-backdrop", onMouseDown: (event) => event.target === event.currentTarget && setEditing("") }, h("section", { className: "timeline-modal neu-raised", role: "dialog", "aria-modal": "true", "aria-labelledby": "timeline-edit-title" }, h("div", { className: "between" }, h("div", null, h("span", { className: "eyebrow orange" }, "Refine the feeling"), h("h2", { id: "timeline-edit-title", className: "serif" }, "Edit feeling")), h("button", { type: "button", className: "icon-btn", onClick: () => setEditing(""), "aria-label": "Close edit feeling" }, h(X, { size: 17 }))), h("p", { className: "muted" }, "Your emotion, recipient and original creation time will stay unchanged."), h("textarea", { className: "input", maxLength: 1200, value: editText, onChange: (event) => setEditText(event.target.value), autoFocus: true }), h("div", { className: "timeline-modal-actions" }, h("button", { type: "button", className: "btn btn-soft", onClick: () => setEditing("") }, "Cancel"), h("button", { type: "button", className: "btn btn-primary", disabled: busy || !editText.trim(), onClick: save }, "Save changes"))));
   const deleteDialog = deleteTarget && h("div", { className: "timeline-modal-backdrop", onMouseDown: (event) => event.target === event.currentTarget && setDeleteTarget(null) }, h("section", { className: "timeline-modal neu-raised", role: "dialog", "aria-modal": "true", "aria-labelledby": "timeline-delete-title" }, h("div", { className: "between" }, h("div", null, h("span", { className: "eyebrow orange" }, "A careful choice"), h("h2", { id: "timeline-delete-title", className: "serif" }, "Delete this feeling?")), h("button", { type: "button", className: "icon-btn", onClick: () => setDeleteTarget(null), "aria-label": "Close delete feeling" }, h(X, { size: 17 }))), h("p", null, "This feeling will be removed from your timeline and from the recipient’s timeline. This cannot be undone."), h("div", { className: "timeline-modal-actions" }, h("button", { type: "button", className: "btn btn-soft", onClick: () => setDeleteTarget(null) }, "Keep feeling"), h("button", { type: "button", className: "btn btn-danger", disabled: busy, onClick: confirmRemove }, h(Trash2, { size: 14 }), "Delete feeling"))));
+  const friendshipLabel = { friends: "Friends", pending: "Friend request pending", "not-friends": "Not friends" }[profilePreview?.friendshipStatus] || "FeelTok connection";
+  const profilePanel = profilePreview && h("aside", { className: "timeline-profile-preview fs-section-card neu-raised", role: "dialog", "aria-modal": "false", "aria-label": `Profile for ${profilePreview.name}` },
+    h("div", { className: "timeline-profile-preview-head" }, h("span", { className: "eyebrow orange" }, "Profile preview"), h("button", { type: "button", className: "icon-btn", onClick: () => setProfilePreview(null), "aria-label": "Close profile preview" }, h(X, { size: 18 }))),
+    h("div", { className: "public-profile-cover" , style: profilePreview.coverUrl ? { backgroundImage: `url(${assetUrl(profilePreview.coverUrl)})` } : undefined }),
+    h("div", { className: "public-profile-identity timeline-profile-identity" }, h(Avatar, { className: "fs-avatar public-profile-avatar", name: profilePreview.name, src: profilePreview.avatarUrl, large: true }), h("div", null, h("span", { className: "eyebrow orange" }, "FeelTok connection"), h("h2", { className: "serif" }, profilePreview.name), profilePreview.story && h("p", { className: "muted" }, profilePreview.story), h("span", { className: "timeline-profile-friendship" }, friendshipLabel))),
+    h("div", { className: "timeline-profile-meta" }, profilePreview.favoriteEmotion && h("span", null, "Favourite emotion · ", profilePreview.favoriteEmotion), profilePreview.createdAt && h("span", null, "Member since · ", new Date(profilePreview.createdAt).toLocaleDateString())),
+    h("div", { className: "timeline-profile-actions" }, h("button", { type: "button", className: "btn btn-primary", onClick: openConversation, disabled: busy }, h(Send, { size: 16 }), busy ? "Opening…" : "Message"))
+  );
   const content = loading && !items.length ? h("div", { className: "timeline-list timeline-skeleton-list", role: "status", "aria-label": "Loading timeline" }, [1, 2, 3].map((key) => h("article", { key, className: "timeline-card timeline-skeleton" }, h("i", { className: "skeleton-avatar" }), h("div", { className: "skeleton-lines" }, h("i"), h("i"), h("i"))))) : cards.length ? h("div", { className: "timeline-list" }, cards, more && h("button", { className: "btn btn-soft", disabled: loading, onClick: () => load(true) }, loading ? "Loading…" : "Load more")) : !loading && h("section", { className: "card timeline-state timeline-empty-state" }, h(Heart, { size: 24, "aria-hidden": true }), h("h2", { className: "serif" }, "No feelings here yet"), h("p", null, error || "Try changing the filters, or send someone a feeling to start a new moment."), h("div", { className: "row" }, h("button", { className: "btn btn-soft", onClick: () => { setDirection(""); setEmotion(""); setFriend(""); setSearch(""); setFrom(""); setTo(""); setSavedOnly(false); } }, "Clear filters"), h("button", { className: "btn btn-primary", onClick: () => setCompose(true) }, h(Plus, { size: 15 }), " Share a feeling")));
-  return h("div", { className: "social-timeline timeline-page" }, h("header", { className: "page-head timeline-page-head" }, h("div", null, h("div", { className: "eyebrow orange" }, "A record of reaching out"), h("h1", { className: "page-title serif" }, "Your timeline"), h("span", { className: "muted" }, "Little moments that made a difference.")), h("button", { className: "btn btn-primary", onClick: () => setCompose(!compose) }, h(Plus, { size: 16 }), compose ? " Close composer" : " Share a feeling")), error && h("div", { className: "card timeline-error", role: "alert" }, error, h("button", { onClick: () => load(false) }, h(RotateCw, { size: 14 }), " Retry")), compose && composer, h("div", { className: "timeline-filter-layout" }, h("label", { className: "timeline-saved-filter timeline-saved-filter-outside" }, h("input", { type: "checkbox", checked: savedOnly, onChange: (e) => setSavedOnly(e.target.checked) }), " Saved only"), filters), h("div", { className: "timeline-results-heading" }, h("span", { className: "eyebrow" }, direction ? `${direction} feelings` : "Your activity"), h("span", { className: "muted" }, loading ? "Updating…" : `${items.length}${more ? "+" : ""} shown`)), content, editDialog, deleteDialog);
+  return h("div", { className: `timeline-with-profile${profilePreview ? " profile-open" : ""}` }, h("div", { className: "social-timeline timeline-page" }, h("header", { className: "page-head timeline-page-head" }, h("div", null, h("div", { className: "eyebrow orange" }, "A record of reaching out"), h("h1", { className: "page-title serif" }, "Your timeline"), h("span", { className: "muted" }, "Little moments that made a difference.")), h("button", { className: "btn btn-primary", onClick: () => setCompose(!compose) }, h(Plus, { size: 16 }), compose ? " Close composer" : " Share a feeling")), error && h("div", { className: "card timeline-error", role: "alert" }, error, h("button", { onClick: () => load(false) }, h(RotateCw, { size: 14 }), " Retry")), compose && composer, h("div", { className: "timeline-filter-layout" }, h("label", { className: "timeline-saved-filter timeline-saved-filter-outside" }, h("input", { type: "checkbox", checked: savedOnly, onChange: (e) => setSavedOnly(e.target.checked) }), " Saved only"), filters), h("div", { className: "timeline-results-heading" }, h("span", { className: "eyebrow" }, direction ? `${direction} feelings` : "Your activity"), h("span", { className: "muted" }, loading ? "Updating…" : `${items.length}${more ? "+" : ""} shown`)), content, editDialog, deleteDialog), profilePanel);
 }
 
 export default SocialTimeline;
