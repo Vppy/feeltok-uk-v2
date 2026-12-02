@@ -1,5 +1,3 @@
-const mockUser = { id: "u_maya", name: "Maya Chen", email: "maya@example.com", story: "I believe the best conversations happen over something warm.", roles: ["Friend", "Daughter", "superadmin"], emotionIndex: 74 };
-
 const API_BASE = globalThis.__FEELTOK_API_BASE__ || "http://localhost:4000/api";
 let csrfToken;
 
@@ -85,11 +83,25 @@ async function uploadAsset(file, purpose) {
   const result = await uploadAssetResult(file, purpose);
   return result.data || null;
 }
+async function uploadAttachment(file, purpose) {
+  const form = new FormData();
+  form.append("file", file);
+  form.append("purpose", purpose);
+  return apiRequest("/uploads/attachment", { method: "POST", body: form });
+}
 
-async function getActivityStatsResult() { return apiRequest("/activities/stats"); }
-async function getActivityStats() { const result = await apiRequest("/activities/stats"); return result.data || null; }
-async function getFriendsResult(search = "") { return apiRequest("/users/me/friends" + (search ? "?search=" + encodeURIComponent(search) : "")); }
-async function getFriends(search = "") { const result = await apiRequest("/users/me/friends" + (search ? "?search=" + encodeURIComponent(search) : "")); return result.data?.friends || []; }
+async function getActivityStatsResult(options = {}) { const query = new URLSearchParams(options); return apiRequest("/activities/stats" + (query.toString() ? "?" + query : "")); }
+async function getDailyMoodResult(timezone) { return apiRequest("/moods/today?timezone=" + encodeURIComponent(timezone || "UTC")); }
+async function setDailyMood(mood, timezone) { return apiRequest("/moods/today", { method: "PUT", body: { mood, timezone: timezone || "UTC" } }); }
+async function skipDailyMood(timezone) { return apiRequest("/moods/today/skip", { method: "POST", body: { timezone: timezone || "UTC" } }); }
+async function getActivityStats(options = {}) { const query = new URLSearchParams(options); const result = await apiRequest("/activities/stats" + (query.toString() ? "?" + query : "")); return result.data || null; }
+async function getMindfulnessSessionsResult() { return apiRequest("/mindfulness/sessions"); }
+async function completeMindfulnessSession(activity) { return apiRequest("/mindfulness/sessions", { method: "POST", body: { activity } }); }
+async function getFriendsResult(search = "") { const result = await apiRequest("/users/me/friends" + (search ? "?search=" + encodeURIComponent(search) : "")); if (!result.error) result.data = { ...(result.data || {}), friends: (result.data?.friends || []).map((user) => ({ ...user, _id: user._id || user.id, id: user.id || user._id })) }; return result; }
+async function getFriends(search = "") { const result = await getFriendsResult(search); return result.data?.friends || []; }
+async function searchUsersResult(query) { return apiRequest("/users/search?query=" + encodeURIComponent(query || "")); }
+async function getUserProfileResult(id) { return apiRequest("/users/" + encodeURIComponent(id)); }
+async function sendFriendRequest(userId) { return apiRequest("/users/me/friend-requests", { method: "POST", body: { userId } }); }
 async function removeFriend(id) { return apiRequest("/users/me/friends/" + encodeURIComponent(id), { method: "DELETE" }); }
 
 async function getNotifications(options = {}) {
@@ -131,12 +143,14 @@ async function muteNotifications(duration) { return apiRequest("/notifications/m
 async function unmuteNotifications() { return apiRequest("/notifications/unmute", { method: "POST", body: {} }); }
 
 async function getActivities(options = {}) {
-  const query = new URLSearchParams(options);
+  const query = new URLSearchParams();
+  for (const [key, value] of Object.entries(options)) if (value !== undefined && value !== null && value !== "") query.set(key, value);
   const result = await apiRequest("/activities" + (query.toString() ? "?" + query : ""));
   return result.data?.items || [];
 }
 async function getActivitiesResult(options = {}) {
-  const query = new URLSearchParams(options);
+  const query = new URLSearchParams();
+  for (const [key, value] of Object.entries(options)) if (value !== undefined && value !== null && value !== "") query.set(key, value);
   return apiRequest("/activities" + (query.toString() ? "?" + query : ""));
 }
 async function getAdminOverview(range = "30d") {
@@ -152,15 +166,36 @@ async function getAdminUsers(options = {}) {
   for (const [k, v] of Object.entries(options)) if (v !== undefined && v !== null && v !== "") query.set(k, String(v));
   return apiRequest("/admin/users" + (query.toString() ? "?" + query : ""));
 }
-async function sendFeeling(input) { if (globalThis.__FEELTOK_USE_API__) return apiRequest("/activities", { method: "POST", body: input }); return { data: input }; }
-async function getInvites() { if (globalThis.__FEELTOK_USE_API__) { const result = await apiRequest("/invites"); return result.data || []; } return [{ id: "i1", code: "FEEL-5N2P", status: "pending", createdAt: "2025-05-18" }]; }
-async function createInvite(input = {}) { if (globalThis.__FEELTOK_USE_API__) { const result = await apiRequest("/invites", { method: "POST", body: input }); return result.data || null; } return { id: crypto.randomUUID(), code: "FEEL-" + Math.random().toString(36).slice(2, 6).toUpperCase(), status: "pending", createdAt: new Date().toISOString() }; }
+async function sendFeeling(input) { return apiRequest("/activities", { method: "POST", body: input }); }
+async function getInvitesResult() { return apiRequest("/invites"); }
+async function getInvites() { const result = await getInvitesResult(); return result.data || null; }
+async function createInviteResult(input = {}) { return apiRequest("/invites", { method: "POST", body: input }); }
+async function createInvite(input = {}) { const result = await createInviteResult(input); return result.data || null; }
+async function getInviteQrResult(id) { return apiRequest("/invites/" + encodeURIComponent(id) + "/qr"); }
 
-// The legacy dashboard/timeline preview remains available until those pages are migrated.
-async function getUser() { if (globalThis.__FEELTOK_USE_API__) return (await getAuthenticatedUser()) || mockUser; return mockUser; }
+async function getUser() { return (await getAuthenticatedUser()) || null; }
 
-const API_ENDPOINTS = ["POST /api/auth/register", "POST /api/auth/login", "POST /api/auth/logout", "POST /api/auth/forgot-password", "POST /api/auth/reset-password", "GET /api/users/me", "PATCH /api/users/me", "DELETE /api/users/me", "GET /api/users/me/data-export", "GET|POST /api/activities", "GET /api/activities/:id", "POST /api/activities/:id/acknowledge", "POST /api/activities/:id/reciprocate", "GET|POST /api/invites", "GET /api/invites/:id", "GET|PATCH|POST|DELETE /api/notifications", "PATCH /api/notifications/preferences", "GET|POST /api/chats", "GET|POST /api/chats/:id/messages"];
+async function acknowledgeActivity(id) { return apiRequest(`/activities/${encodeURIComponent(id)}/acknowledge`, { method: "POST", body: {} }); }
+async function reciprocateActivity(id, input = {}) { return apiRequest(`/activities/${encodeURIComponent(id)}/reciprocate`, { method: "POST", body: input }); }
+async function updateActivity(id, input) { return apiRequest(`/activities/${encodeURIComponent(id)}`, { method: "PATCH", body: input }); }
+async function deleteActivity(id) { return apiRequest(`/activities/${encodeURIComponent(id)}`, { method: "DELETE" }); }
+async function toggleActivitySaved(id) { return apiRequest(`/activities/${encodeURIComponent(id)}/save`, { method: "POST", body: {} }); }
+async function getChatsResult() { return apiRequest("/chats"); }
+async function createChat(input) { return apiRequest("/chats", { method: "POST", body: input }); }
+async function getChatMessages(id, options = {}) { const query = new URLSearchParams(options); return apiRequest(`/chats/${encodeURIComponent(id)}/messages${query.toString() ? `?${query}` : ""}`); }
+async function sendChatMessage(id, input) { return apiRequest(`/chats/${encodeURIComponent(id)}/messages`, { method: "POST", body: input }); }
+async function markChatRead(id, messageIds) { return apiRequest(`/chats/${encodeURIComponent(id)}/read`, { method: "POST", body: { messageIds } }); }
+async function updateChatSettings(id, input) { return apiRequest(`/chats/${encodeURIComponent(id)}/settings`, { method: "PATCH", body: input }); }
+async function leaveChat(id) { return apiRequest(`/chats/${encodeURIComponent(id)}/leave`, { method: "POST", body: {} }); }
+async function updateChatMessage(chatId, messageId, body) { return apiRequest(`/chats/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(messageId)}`, { method: "PATCH", body: { body } }); }
+async function deleteChatMessage(chatId, messageId) { return apiRequest(`/chats/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(messageId)}`, { method: "DELETE" }); }
+async function pinChatMessage(chatId, messageId) { return apiRequest(`/chats/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(messageId)}/pin`, { method: "POST", body: {} }); }
+async function unpinChatMessage(chatId, messageId) { return apiRequest(`/chats/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(messageId)}/pin`, { method: "DELETE" }); }
+async function reactToChatMessage(chatId, messageId, emoji) { return apiRequest(`/chats/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(messageId)}/reactions`, { method: "POST", body: { emoji } }); }
+async function forwardChatMessage(chatId, messageId, targetChatId) { return apiRequest(`/chats/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(messageId)}/forward`, { method: "POST", body: { clientId: crypto.randomUUID(), targetChatId } }); }
+
+const API_ENDPOINTS = ["POST /api/auth/register", "POST /api/auth/login", "POST /api/auth/logout", "POST /api/auth/forgot-password", "POST /api/auth/reset-password", "GET /api/users/me", "GET /api/users/:id", "GET /api/users/search", "POST /api/users/me/friend-requests", "PATCH /api/users/me", "DELETE /api/users/me", "GET /api/users/me/data-export", "GET|PUT /api/moods/today", "POST /api/moods/today/skip", "GET|POST /api/mindfulness/sessions", "GET|POST /api/activities", "GET /api/activities/stats", "GET /api/activities/:id", "PATCH|DELETE /api/activities/:id", "POST /api/activities/:id/acknowledge", "POST /api/activities/:id/save", "POST /api/activities/:id/reciprocate", "GET|POST /api/invites", "GET /api/invites/:id", "GET /api/invites/:id/qr", "GET|PATCH|POST|DELETE /api/notifications", "PATCH /api/notifications/preferences", "GET|POST /api/chats", "PATCH /api/chats/:id/settings", "GET /api/chats/:id/messages", "POST /api/chats/:id/messages", "PATCH|DELETE /api/chats/:id/messages/:messageId", "POST|DELETE /api/chats/:id/messages/:messageId/pin", "POST /api/chats/:id/messages/:messageId/reactions", "POST /api/chats/:id/messages/:messageId/forward", "POST /api/chats/:id/read", "POST /api/chats/:id/leave", "POST /api/uploads/attachment"];
 
 export {
-  API_ENDPOINTS, apiErrorMessage, apiRequest, assetUrl, blockUser, bulkNotifications, changePassword, clearNotifications, createInvite, deactivateAccount, deleteAccount, deleteNotification, exportData, getActivities, getActivitiesResult, getActivityStats, getActivityStatsResult, getAdminActivities, getAdminOverview, getAdminUsers, getAuthenticatedUser, getAuthenticatedUserResult, getBlockedUsers, getBlockedUsersResult, getFriends, getFriendsResult, getInvites, getNotifications, getNotificationsResult, getProfile, getProfileResult, getSecurityEvents, getSecurityEventsResult, getSessions, getSessionsResult, getUnreadCount, getUnreadCountResult, getUser, logoutAll, muteNotifications, removeFriend, restoreNotification, revokeSession, sendFeeling, unblockUser, unmuteNotifications, updateDnd, updateNotification, updateNotificationPreferences, updatePrivacy, updateProfile, updateProfileResult, uploadAsset, uploadAssetResult
+  API_ENDPOINTS, acknowledgeActivity, toggleActivitySaved, apiErrorMessage, apiRequest, assetUrl, blockUser, bulkNotifications, changePassword, clearNotifications, completeMindfulnessSession, createChat, createInvite, createInviteResult, deactivateAccount, deleteAccount, deleteActivity, deleteChatMessage, deleteNotification, exportData, forwardChatMessage, getActivities, getActivitiesResult, getActivityStats, getActivityStatsResult, getAdminActivities, getAdminOverview, getAdminUsers, getAuthenticatedUser, getAuthenticatedUserResult, getBlockedUsers, getBlockedUsersResult, getChatMessages, getChatsResult, getDailyMoodResult, getFriends, getFriendsResult, getInviteQrResult, getInvites, getInvitesResult, getMindfulnessSessionsResult, getNotifications, getNotificationsResult, getProfile, getProfileResult, getSecurityEvents, getSecurityEventsResult, getSessions, getSessionsResult, getUnreadCount, getUnreadCountResult, getUser, getUserProfileResult, leaveChat, logoutAll, markChatRead, muteNotifications, pinChatMessage, reactToChatMessage, reciprocateActivity, removeFriend, restoreNotification, revokeSession, searchUsersResult, sendChatMessage, sendFeeling, sendFriendRequest, setDailyMood, skipDailyMood, unblockUser, unmuteNotifications, unpinChatMessage, updateActivity, updateChatMessage, updateChatSettings, updateDnd, updateNotification, updateNotificationPreferences, updatePrivacy, updateProfile, updateProfileResult, uploadAsset, uploadAssetResult, uploadAttachment
 };

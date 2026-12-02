@@ -5,15 +5,17 @@ const Friendship = require("../../models/Friendship");
 const Session = require("../../models/Session");
 const SecurityEvent = require("../../models/SecurityEvent");
 const Chat = require("../../models/Chat");
+const MindfulnessSession = require("../../models/MindfulnessSession");
 
 async function buildUserExport(user) {
-  const [activities, notifications, friendships, sessions, securityEvents, chats] = await Promise.all([
+  const [activities, notifications, friendships, sessions, securityEvents, chats, mindfulnessSessions] = await Promise.all([
     Activity.find({ $or: [{ sender: user._id }, { recipient: user._id }] }).select("-__v").lean(),
     Notification.find({ user: user._id }).select("-__v").lean(),
     Friendship.find({ $or: [{ userA: user._id }, { userB: user._id }] }).select("-__v").lean(),
     Session.find({ user: user._id }).select("-__v").lean(),
     SecurityEvent.find({ user: user._id }).select("-__v").lean(),
-    Chat.find({ participants: user._id }).select("_id").lean()
+    Chat.find({ participants: user._id }).select("_id").lean(),
+    MindfulnessSession.find({ user: user._id }).select("-__v").sort({ completedAt: -1 }).lean()
   ]);
   const messages = await Message.find({ chat: { $in: chats.map((chat) => chat._id) } }).select("chat sender body emotion createdAt deliveredAt readBy -_id").lean();
   return {
@@ -26,7 +28,8 @@ async function buildUserExport(user) {
     feelings: activities,
     messages,
     friendships,
-    notifications
+    notifications,
+    mindfulnessSessions
   };
 }
 

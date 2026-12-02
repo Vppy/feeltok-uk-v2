@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { apiErrorMessage, apiRequest, bulkNotifications, clearNotifications, getNotifications, getNotificationsResult, getProfileResult, getUnreadCount, muteNotifications, restoreNotification, unmuteNotifications, updateNotification } from "../lib/api.ts";
 import Avatar from "./avatar.jsx";
+import { connectFeelSocket } from "../lib/socket.ts";
 import {
   Bell,
   Check,
@@ -60,9 +61,12 @@ function useNotificationSummary() {
     const load = () => Promise.all([getNotifications({ limit: 4 }), getUnreadCount()]).then(([data, count]) => { setItems((data?.items || []).map(normalize)); if (count !== null) setUnread(count); });
     load();
     const sync = (event) => { if (event.detail?.count !== undefined) setUnread(event.detail.count); else load(); };
+    const socket = connectFeelSocket();
+    socket?.on("notification:new", load);
+    socket?.on("notification:deleted", load);
     window.addEventListener("feeltok-notifications-unread", sync);
     window.addEventListener("feeltok-notifications-refresh", sync);
-    return () => { window.removeEventListener("feeltok-notifications-unread", sync); window.removeEventListener("feeltok-notifications-refresh", sync); };
+    return () => { socket?.off("notification:new", load); socket?.off("notification:deleted", load); socket?.disconnect(); window.removeEventListener("feeltok-notifications-unread", sync); window.removeEventListener("feeltok-notifications-refresh", sync); };
   }, []);
   return { items, unread };
 }
@@ -180,7 +184,12 @@ function Notifications() {
   const [undoBatch, setUndoBatch] = useState([]);
 
   useEffect(() => {
-    getNotificationsResult({ limit: 20 }).then((result) => { if (result.error) { setError(apiErrorMessage(result)); setLoading(false); return; } const data = result.data || {}; setItems((data.items || []).map(normalize)); setNextCursor(data.nextCursor); setEndOfList(!data.nextCursor); setLoading(false); }).catch(() => { setError("Unable to connect to the server."); setLoading(false); });
+    const load = () => getNotificationsResult({ limit: 20 }).then((result) => { if (result.error) { setError(apiErrorMessage(result)); setLoading(false); return; } const data = result.data || {}; setItems((data.items || []).map(normalize)); setNextCursor(data.nextCursor); setEndOfList(!data.nextCursor); setLoading(false); }).catch(() => { setError("Unable to connect to the server."); setLoading(false); });
+    load();
+    const socket = connectFeelSocket();
+    socket?.on("notification:new", load);
+    socket?.on("notification:deleted", load);
+    return () => { socket?.off("notification:new", load); socket?.off("notification:deleted", load); socket?.disconnect(); };
   }, []);
 
   useEffect(() => {

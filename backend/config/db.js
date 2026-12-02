@@ -18,6 +18,8 @@ async function connectDatabase(uri) {
   } catch (error) {
     connectionState = "error";
     lastError = error;
+    // Keep the URI and credentials out of logs while exposing the cause locally.
+    console.error(`MongoDB connection failed (${error.name || "Error"}): ${error.message}`);
     return false;
   }
 }

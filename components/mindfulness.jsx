@@ -1,6 +1,7 @@
 import { jsxDEV } from "react/jsx-dev-runtime";
 import React, { useEffect, useState } from "react";
 import { Check, ChevronRight, Clock, Pause, Play, SkipForward, Sparkles, Wind, X, ArrowRight } from "lucide-react";
+import { apiErrorMessage, completeMindfulnessSession, getMindfulnessSessionsResult } from "../lib/api.ts";
 const acts = [["Breathing", 3, "Gentle", ["Settle in.", "Breathe in slowly through your nose.", "Exhale softly and let your shoulders fall."]], ["Gratitude Pause", 4, "Gentle", ["Notice one thing supporting you.", "Let yourself appreciate it.", "Carry that warmth into your next moment."]], ["Body Scan", 8, "Steady", ["Bring awareness to your feet.", "Travel upward, softening as you go.", "Rest in the feeling of your whole body."]], ["Intention Setting", 3, "Gentle", ["Take one easy breath.", "Ask what matters most today.", "Choose a small intention to carry."]], ["Reflective Journaling", 5, "Gentle", ["Take a moment to arrive.", "Write whatever feels true.", "Close with one kind thought for yourself."]]];
 const clean = (s) => String(s).replace(/[<>]/g, "").slice(0, 1e3);
 function streakDays(list) {
@@ -27,20 +28,23 @@ function go(p) {
   history.pushState({}, "", p);
   dispatchEvent(new PopStateEvent("popstate"));
 }
-function Mindfulness({ toast }) {
-  const [historyList, setHistory] = useState([]), [loading, setLoading] = useState(true), [err, setErr] = useState(false), [activity, setActivity] = useState(null), [left, setLeft] = useState(0), [paused, setPaused] = useState(false), [step, setStep] = useState(0), [done, setDone] = useState(false), [journal, setJournal] = useState(""), [points, setPoints] = useState(0);
-  useEffect(() => {
-    let t = setTimeout(() => {
-      try {
-        setHistory(JSON.parse(localStorage.getItem("feel-mind-history") || "[]"));
-        setPoints(Number(localStorage.getItem("feel-mind-points") || 0));
-      } catch {
-        setErr(true);
-      }
+function Mindfulness({ toast, name = "" }) {
+  const [historyList, setHistory] = useState([]), [loading, setLoading] = useState(true), [err, setErr] = useState(""), [activity, setActivity] = useState(null), [left, setLeft] = useState(0), [paused, setPaused] = useState(false), [step, setStep] = useState(0), [done, setDone] = useState(false), [journal, setJournal] = useState(""), [points, setPoints] = useState(0), [saving, setSaving] = useState(false);
+  const firstName = name.trim().split(/\s+/)[0];
+  const refresh = async () => {
+    setLoading(true);
+    setErr("");
+    const result = await getMindfulnessSessionsResult();
+    if (result.error) {
+      setErr(apiErrorMessage(result));
       setLoading(false);
-    }, 350);
-    return () => clearTimeout(t);
-  }, []);
+      return;
+    }
+    setHistory(result.data?.sessions || []);
+    setPoints(result.data?.points || 0);
+    setLoading(false);
+  };
+  useEffect(() => { refresh(); }, []);
   useEffect(() => {
     if (!activity || paused || done) return;
     let t = setInterval(() => setLeft((v) => {
@@ -65,14 +69,20 @@ function Mindfulness({ toast }) {
     setDone(false);
   };
   const skip = () => step >= 2 ? setDone(true) : setStep(step + 1);
-  const complete = () => {
-    const next = [{ name: activity[0], date: (/* @__PURE__ */ new Date()).toISOString(), minutes: activity[1] }, ...historyList];
-    setHistory(next);
-    localStorage.setItem("feel-mind-history", JSON.stringify(next));
-    setPoints(points + 10);
-    localStorage.setItem("feel-mind-points", String(points + 10));
+  const complete = async () => {
+    if (saving) return false;
+    setSaving(true);
+    const result = await completeMindfulnessSession(activity[0]);
+    setSaving(false);
+    if (result.error) {
+      toast?.(apiErrorMessage(result));
+      return false;
+    }
+    setHistory((previous) => [result.data.session, ...previous]);
+    setPoints(result.data.points);
     close();
     toast?.("Activity complete \xB7 +10 points");
+    return true;
   };
   const streak = streakDays(historyList);
   const phase = left % 8 < 4 ? "Inhale" : "Exhale";
@@ -84,7 +94,7 @@ function Mindfulness({ toast }) {
           lineNumber: 5,
           columnNumber: 103
         }, this),
-        /* @__PURE__ */ jsxDEV("h1", { className: "serif", children: "Good morning, Maya." }, void 0, false, {
+        /* @__PURE__ */ jsxDEV("h1", { className: "serif", children: firstName ? `Good morning, ${firstName}.` : "Good morning." }, void 0, false, {
           fileName: "<stdin>",
           lineNumber: 5,
           columnNumber: 159
@@ -182,21 +192,12 @@ function Mindfulness({ toast }) {
       lineNumber: 5,
       columnNumber: 774
     }, this) : err ? /* @__PURE__ */ jsxDEV("div", { className: "empty-card neu-raised", children: [
-      /* @__PURE__ */ jsxDEV("b", { children: "We couldn\u2019t load your activities." }, void 0, false, {
+      /* @__PURE__ */ jsxDEV("b", { children: err || "We couldn\u2019t load your activities." }, void 0, false, {
         fileName: "<stdin>",
         lineNumber: 5,
         columnNumber: 931
       }, this),
-      /* @__PURE__ */ jsxDEV("button", { className: "btn btn-primary", onClick: () => {
-        setLoading(true);
-        try {
-          setHistory(JSON.parse(localStorage.getItem("feel-mind-history") || "[]"));
-          setErr(false);
-        } catch {
-          setErr(true);
-        }
-        setLoading(false);
-      }, children: "Try again" }, void 0, false, {
+      /* @__PURE__ */ jsxDEV("button", { className: "btn btn-primary", onClick: refresh, children: "Try again" }, void 0, false, {
         fileName: "<stdin>",
         lineNumber: 5,
         columnNumber: 971
@@ -483,7 +484,7 @@ function Mindfulness({ toast }) {
           lineNumber: 5,
           columnNumber: 3691
         }, this),
-        /* @__PURE__ */ jsxDEV("button", { className: "btn btn-primary", onClick: complete, children: [
+        /* @__PURE__ */ jsxDEV("button", { className: "btn btn-primary", disabled: saving, onClick: complete, children: saving ? "Saving\u2026" : [
           "Mark as complete ",
           /* @__PURE__ */ jsxDEV(Check, { size: 16 }, void 0, false, {
             fileName: "<stdin>",
@@ -495,9 +496,8 @@ function Mindfulness({ toast }) {
           lineNumber: 5,
           columnNumber: 3733
         }, this),
-        /* @__PURE__ */ jsxDEV("button", { className: "text-link", onClick: () => {
-          complete();
-          setTimeout(() => go("/dashboard"), 60);
+        /* @__PURE__ */ jsxDEV("button", { className: "text-link", disabled: saving, onClick: async () => {
+          if (await complete()) go("/dashboard");
         }, children: [
           "Send a feeling to someone ",
           /* @__PURE__ */ jsxDEV(ArrowRight, { size: 15 }, void 0, false, {

@@ -18,6 +18,12 @@ class FeelTokHandler(SimpleHTTPRequestHandler):
         ".tsx": "text/javascript; charset=utf-8",
     }
 
+    def end_headers(self) -> None:
+        path = urlsplit(self.path).path
+        if path.endswith((".html", ".jsx", ".ts", ".tsx", ".css")):
+            self.send_header("Cache-Control", "no-store")
+        super().end_headers()
+
     def do_GET(self) -> None:
         """Serve the app shell for client-side routes without a directory page."""
         if urlsplit(self.path).path in SPA_ROUTES:

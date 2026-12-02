@@ -279,7 +279,13 @@ Important assigned-page API areas include:
 
 - `/api/auth` for registration, login, sessions and logout.
 - `/api/users/me` for profile, privacy, preferences, sessions, security history, export and account management.
+- `/api/invites` for one-time, database-backed invitation links and their QR images; registrations redeem the link token.
+- `/api/mindfulness/sessions` for authenticated mindfulness completion history and points.
+- `/api/moods` for the daily mood record used by the dashboard.
 - `/api/activities` for activity history and statistics.
+- `PATCH /api/activities/:id` updates a feeling owned by the signed-in sender within 15 minutes; `DELETE /api/activities/:id` deletes only a feeling owned by that sender. Both use the existing session, CSRF and activity authorization middleware.
+- `GET /api/chats` includes each conversation's latest message and the signed-in user's unread message count. Existing chat creation, message history, send and read endpoints remain under `/api/chats`.
+- Activity and message image uploads are not available yet. The existing `/api/uploads/image` endpoint only stores profile avatars and covers.
 - `/api/notifications` for notification retrieval and management.
 - `/api/uploads/image` and `/uploads/:id` for authenticated GridFS image storage and access.
 

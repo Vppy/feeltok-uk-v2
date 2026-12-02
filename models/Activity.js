@@ -7,6 +7,8 @@ const ActivitySchema = new mongoose.Schema({
   message: { type: String, required: true, maxlength: 1200 },
   attachment: { kind: { type: String, enum: ["image", "sticker", "emoji"] }, url: String, value: String },
   acknowledgedAt: { type: Date, default: null },
+  editedAt: { type: Date, default: null },
+  savedBy: [{ user: { type: mongoose.Schema.Types.ObjectId, ref: "User" }, savedAt: { type: Date, default: Date.now } }],
   reciprocates: { type: mongoose.Schema.Types.ObjectId, ref: "Activity", default: null },
   visibility: { type: String, enum: ["participants"], default: "participants" }
 }, { timestamps: true });

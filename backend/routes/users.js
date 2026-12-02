@@ -9,7 +9,8 @@ const { objectId, optionalString, requireString, passwordValue, validationError,
 const { buildUserExport } = require("../services/export");
 const { comparePassword, hashPassword, revokeAllSessions, revokeSession } = require("../services/auth");
 const { recordSecurityEvent } = require("../services/security");
-const { areFriends, isBlocked, pair } = require("../services/privacy");
+const { areFriends, friendshipBetween, isBlocked, pair, profileCanBeSeen } = require("../services/privacy");
+const { broadcastPresence, sendPresenceSnapshot, broadcastReadReceiptPreference } = require("../services/chat-privacy");
 const { imageIdFromUrl, imageUrl, assertOwnedImage, cleanupReplacedImage, deleteUserImages, withUserImageLock } = require("../services/image-storage");
 
 const router = express.Router();
@@ -173,6 +174,13 @@ router.patch("/me/privacy", async (req, res) => {
   const privacy = privacyValues(req.body || {});
   if (!Object.keys(privacy).length) throw validationError("At least one privacy setting is required.");
   const user = await User.findByIdAndUpdate(req.auth.user._id, { $set: nestedSet("privacy", privacy) }, { new: true, runValidators: true });
+  const io = req.app.get("io");
+  io?.to("user:" + user._id).emit("privacy:updated", { userId: user._id, privacy: user.privacy });
+  if (privacy.onlineStatus !== undefined || privacy.lastSeen !== undefined) {
+    await broadcastPresence(io, user._id);
+    await sendPresenceSnapshot(io, user._id);
+  }
+  if (privacy.readReceipts !== undefined) await broadcastReadReceiptPreference(io, user._id, privacy.readReceipts);
   res.json({ data: { privacy: user.privacy } });
 });
 
@@ -313,10 +321,36 @@ router.post("/me/friend-requests", async (req, res) => {
   const target = await User.findOne({ _id: id, deletedAt: null });
   if (!target || isBlocked(req.auth.user, id) || isBlocked(target, req.auth.user._id)) return res.status(404).json({ error: { code: "USER_NOT_FOUND", message: "User not found." } });
   if (target.privacy?.whoCanSendFriendRequests === "no-one" || (target.privacy?.whoCanSendFriendRequests === "friends-of-friends" && !(await areFriends(req.auth.user._id, id)))) return res.status(403).json({ error: { code: "FRIEND_REQUEST_NOT_ALLOWED", message: "This person is not accepting friend requests from you." } });
+  const existing = await friendshipBetween(req.auth.user._id, id);
+  if (existing?.status === "accepted") return res.status(409).json({ error: { code: "ALREADY_FRIENDS", message: "You are already friends with this person." } });
+  if (existing?.status === "pending") return res.status(409).json({ error: { code: String(existing.requestedBy) === String(req.auth.user._id) ? "FRIEND_REQUEST_PENDING" : "FRIEND_REQUEST_RECEIVED", message: String(existing.requestedBy) === String(req.auth.user._id) ? "Friend request already sent." : "This person has already sent you a friend request." } });
   const friendship = await Friendship.findOneAndUpdate(pair(req.auth.user._id, id), { $set: { requestedBy: req.auth.user._id, status: "pending", respondedAt: null } }, { upsert: true, new: true, setDefaultsOnInsert: true });
   const { createNotification } = require("../services/notifications");
   await createNotification({ app: req.app, user: target, actor: req.auth.user, kind: "invite", entityId: friendship._id, title: "New friend request", body: req.auth.user.name + " would like to connect.", dedupeKey: `friend-request:${friendship._id}` });
   res.status(201).json({ data: { id: friendship._id, status: friendship.status } });
+});
+
+router.get("/search", async (req, res) => {
+  const search = String(req.query.query || "").trim();
+  if (search.length < 2) return res.json({ data: { users: [] } });
+  if (search.length > 80) throw validationError("Search is too long.");
+  const expression = new RegExp(search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
+  const candidates = await User.find({ _id: { $ne: req.auth.user._id, $nin: req.auth.user.blockedUsers || [] }, name: expression, blockedUsers: { $ne: req.auth.user._id }, deletedAt: null, deactivatedAt: null, $or: [{ "privacy.profileVisibility": "everyone" }, { "privacy.profileVisibility": "friends", "privacy.whoCanSendFriendRequests": "everyone" }] }).select("name story avatarUrl coverUrl favoriteEmotion status privacy blockedUsers createdAt").limit(40).lean();
+  const discoverable = [];
+  for (const user of candidates) {
+    if (isBlocked(user, req.auth.user._id)) continue;
+    const canSeeProfile = await profileCanBeSeen(req.auth.user, user);
+    if (canSeeProfile || user.privacy?.profileVisibility === "friends" && user.privacy?.whoCanSendFriendRequests === "everyone") discoverable.push({ user, canSeeProfile });
+  }
+  const relationships = discoverable.length ? await Friendship.find({ $or: [{ userA: req.auth.user._id, userB: { $in: discoverable.map(({ user }) => user._id) } }, { userB: req.auth.user._id, userA: { $in: discoverable.map(({ user }) => user._id) } }] }).lean() : [];
+  const statusFor = (userId) => {
+    const friendship = relationships.find((row) => String(row.userA) === String(userId) || String(row.userB) === String(userId));
+    if (!friendship) return "none";
+    if (friendship.status === "accepted") return "friends";
+    if (friendship.status === "pending") return String(friendship.requestedBy) === String(req.auth.user._id) ? "pending-sent" : "pending-received";
+    return "none";
+  };
+  res.json({ data: { users: discoverable.slice(0, 20).map(({ user, canSeeProfile }) => ({ ...(canSeeProfile ? safeProfile(user) : { id: user._id, name: user.name, story: "", avatarUrl: null, coverUrl: null }), connectionStatus: statusFor(user._id) })) } });
 });
 
 router.get("/:id", async (req, res) => {
@@ -324,7 +358,9 @@ router.get("/:id", async (req, res) => {
   if (!user) return res.status(404).json({ error: { code: "USER_NOT_FOUND", message: "User not found." } });
   const visible = String(req.auth.user._id) === String(user._id) || user.privacy?.profileVisibility === "everyone" || (user.privacy?.profileVisibility === "friends" && await areFriends(req.auth.user._id, user._id));
   if (!visible || isBlocked(req.auth.user, user._id) || isBlocked(user, req.auth.user._id)) return res.status(403).json({ error: { code: "PROFILE_PRIVATE", message: "This profile is not available to you." } });
-  res.json({ data: { user: safeProfile(user) } });
+  const friendship = String(req.auth.user._id) === String(user._id) ? null : await Friendship.findOne({ $or: [{ userA: req.auth.user._id, userB: user._id }, { userA: user._id, userB: req.auth.user._id }] }).select("status").lean();
+  const friendshipStatus = String(req.auth.user._id) === String(user._id) ? "self" : friendship?.status === "accepted" ? "friends" : friendship?.status === "pending" ? "pending" : "not-friends";
+  res.json({ data: { user: { ...safeProfile(user), friendshipStatus } } });
 });
 
 module.exports = router;
