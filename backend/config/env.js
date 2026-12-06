@@ -1,7 +1,9 @@
 require("dotenv").config();
 const crypto = require("crypto");
 
-const isProduction = process.env.NODE_ENV === "production";
+const nodeEnv = process.env.NODE_ENV || "development";
+const isProduction = nodeEnv === "production";
+const isAutomatedTest = nodeEnv === "test" || process.argv.includes("--test");
 const configuredTrustProxy = process.env.TRUST_PROXY;
 const trustProxy = configuredTrustProxy === "true" ? 1 : configuredTrustProxy === "false" || !configuredTrustProxy ? 0 : Number(configuredTrustProxy);
 const sessionDays = Math.max(1, Number(process.env.SESSION_DAYS || 30) || 30);
@@ -10,19 +12,25 @@ const frontendOrigins = (process.env.FRONTEND_ORIGIN || "http://localhost:3000")
   .map((value) => value.trim().replace(/\/+$/, ""))
   .filter(Boolean);
 
-if (isProduction && (!process.env.JWT_SECRET || process.env.JWT_SECRET.length < 32)) {
+const validSecret = (value) => Boolean(value && value.length >= 32 && !/^replace-with/i.test(value));
+
+if (isProduction && !validSecret(process.env.JWT_SECRET)) {
   throw new Error("JWT_SECRET must be at least 32 characters in production.");
 }
 
-if (isProduction && (!process.env.CSRF_SECRET || process.env.CSRF_SECRET.length < 32)) {
+if (isProduction && !validSecret(process.env.CSRF_SECRET)) {
   throw new Error("CSRF_SECRET must be at least 32 characters in production.");
 }
 
 const jwtSecret = process.env.JWT_SECRET || crypto.randomBytes(32).toString("hex");
 const csrfSecret = process.env.CSRF_SECRET || crypto.randomBytes(32).toString("hex");
 
+if (!isProduction && !isAutomatedTest && (!validSecret(process.env.JWT_SECRET) || !validSecret(process.env.CSRF_SECRET))) {
+  console.warn("JWT_SECRET/CSRF_SECRET are not configured; development secrets are ephemeral and all sessions will reset when the process restarts.");
+}
+
 module.exports = {
-  nodeEnv: process.env.NODE_ENV || "development",
+  nodeEnv,
   isProduction,
   port: Number(process.env.PORT || 4000),
   trustProxy: Number.isFinite(trustProxy) && trustProxy >= 0 ? trustProxy : 0,

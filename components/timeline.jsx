@@ -17,6 +17,7 @@ function SocialTimeline({ toast }) {
   const [items, setItems] = useState([]), [friends, setFriends] = useState([]), [friendsError, setFriendsError] = useState(""), [me, setMe] = useState(""), [error, setError] = useState(""), [loading, setLoading] = useState(true), [cursor, setCursor] = useState(""), [more, setMore] = useState(false);
   const [direction, setDirection] = useState(""), [emotion, setEmotion] = useState(emotions.includes(params.get("emotion")) ? params.get("emotion") : ""), [friend, setFriend] = useState(""), [search, setSearch] = useState(""), [from, setFrom] = useState(""), [to, setTo] = useState(""), [savedOnly, setSavedOnly] = useState(false);
   const [compose, setCompose] = useState(false), [selectedEmotion, setSelectedEmotion] = useState("Love"), [recipient, setRecipient] = useState(""), [audience, setAudience] = useState("individual"), [selectedRecipients, setSelectedRecipients] = useState([]), [friendSearch, setFriendSearch] = useState(""), [message, setMessage] = useState(""), [attachmentFile, setAttachmentFile] = useState(null), [preview, setPreview] = useState(""), [busy, setBusy] = useState(false), [uploading, setUploading] = useState(false), [editing, setEditing] = useState(""), [editText, setEditText] = useState(""), [menuOpen, setMenuOpen] = useState(""), [deleteTarget, setDeleteTarget] = useState(null), [profilePreview, setProfilePreview] = useState(null), [profileLoading, setProfileLoading] = useState(false);
+  const sendInFlight = useRef(false);
 
   useEffect(() => { if (!attachmentFile) { setPreview(""); return; } const url = URL.createObjectURL(attachmentFile); setPreview(url); return () => URL.revokeObjectURL(url); }, [attachmentFile]);
 
@@ -94,14 +95,16 @@ function SocialTimeline({ toast }) {
     const requested = audience === "all" ? friends.map((person) => person._id) : audience === "selected" ? selectedRecipients : recipient ? [recipient] : [];
     const recipientIds = [...new Set(requested.map(String))].filter((id) => eligible.has(id));
     if (!recipientIds.length) return toast?.("Choose at least one friend to receive this feeling.");
+    if (sendInFlight.current) return;
+    sendInFlight.current = true;
     setBusy(true);
     let attachment;
-    if (attachmentFile) { setUploading(true); const upload = await uploadAttachment(attachmentFile, "activity"); setUploading(false); if (upload.error) { setBusy(false); return toast?.(apiErrorMessage(upload)); } attachment = { kind: "image", url: upload.data.url }; }
-    const results = await Promise.all(recipientIds.map((recipientId) => sendFeeling({ recipientId, emotion: selectedEmotion, message: message.trim() || (attachment ? "Shared an image." : ""), ...(attachment ? { attachment } : {}) })));
+    if (attachmentFile) { setUploading(true); const upload = await uploadAttachment(attachmentFile, "activity"); setUploading(false); if (upload.error) { setBusy(false); sendInFlight.current = false; return toast?.(apiErrorMessage(upload)); } attachment = { kind: "image", url: upload.data.url }; }
+    const results = await Promise.all(recipientIds.map((recipientId) => sendFeeling({ recipientId, clientId: crypto.randomUUID(), emotion: selectedEmotion, message: message.trim() || (attachment ? "Shared an image." : ""), ...(attachment ? { attachment } : {}) })));
     setBusy(false);
     const failed = results.filter((result) => result.error);
-    if (failed.length) { if (failed.length < results.length) { setAudience("selected"); setSelectedRecipients(recipientIds.filter((_, index) => results[index].error)); } toast?.(failed.length === results.length ? apiErrorMessage(failed[0]) : `Sent to ${results.length - failed.length} friend${results.length - failed.length === 1 ? "" : "s"}; selected the remaining recipients so you can retry safely.`); load(false); return; }
-    setMessage(""); setAttachmentFile(null); setCompose(false); setAudience("individual"); setSelectedRecipients([]); setFriendSearch(""); toast?.("Your feeling was shared."); load(false);
+    if (failed.length) { if (failed.length < results.length) { setAudience("selected"); setSelectedRecipients(recipientIds.filter((_, index) => results[index].error)); } toast?.(failed.length === results.length ? apiErrorMessage(failed[0]) : `Sent to ${results.length - failed.length} friend${results.length - failed.length === 1 ? "" : "s"}; selected the remaining recipients so you can retry safely.`); load(false); sendInFlight.current = false; return; }
+    setMessage(""); setAttachmentFile(null); setCompose(false); setAudience("individual"); setSelectedRecipients([]); setFriendSearch(""); toast?.("Your feeling was shared."); load(false); sendInFlight.current = false;
   };
   const ack = async (item) => { const result = await acknowledgeActivity(item.id); if (result.error) return toast?.(apiErrorMessage(result)); setItems((old) => old.map((row) => row.id === item.id ? { ...row, acknowledgedAt: result.data.acknowledgedAt } : row)); setMenuOpen(""); };
   const reply = (item) => { setRecipient(String(item.sender?.id || "")); setAudience("individual"); setSelectedEmotion(item.emotion); setMessage(""); setAttachmentFile(null); setCompose(true); setMenuOpen(""); };
@@ -131,7 +134,7 @@ function SocialTimeline({ toast }) {
   const menuProfileIcon = (person) => h(Avatar, { className: "avatar timeline-menu-avatar", name: person?.name || "Member", src: person?.avatarUrl });
 
   const cards = items.map((item) => {
-    const own = String(item.sender?.id) === String(me), received = String(item.recipient?.id) === String(me), canEdit = own;
+    const own = String(item.sender?.id) === String(me), received = String(item.recipient?.id) === String(me), canEdit = own && Date.now() - new Date(item.createdAt).getTime() <= 15 * 60 * 1000;
     const acknowledgedBeforeEdit = item.acknowledgedAt && item.editedAt && new Date(item.editedAt).getTime() > new Date(item.acknowledgedAt).getTime();
     const menuItems = own ? [
       canEdit && h("button", { type: "button", role: "menuitem", key: "edit", onClick: () => { setEditing(item.id); setEditText(item.message); setMenuOpen(""); } }, h(UserRound, { size: 14 }), "Edit feeling"),
@@ -145,7 +148,7 @@ function SocialTimeline({ toast }) {
       h("button", { type: "button", role: "menuitem", key: "save", onClick: () => toggleSaved(item) }, item.isSaved ? h(BookmarkCheck, { size: 14 }) : h(Bookmark, { size: 14 }), item.isSaved ? "Unsave feeling" : "Save feeling")
     ] : [];
     return h("article", { className: "timeline-card card", key: item.id, id: `timeline-activity-${item.id}` },
-      h("div", { className: "timeline-card-head" }, h("div", { className: "timeline-author" }, profileButton(item.sender), h("div", null, h("div", { className: "timeline-people" }, profileName(item.sender), h("span", { className: "timeline-arrow", "aria-hidden": "true" }, " → "), profileName(item.recipient)), h("div", { className: "timeline-meta" }, h("span", { className: "timeline-emotion", style: { color: colors[item.emotion], background: `${colors[item.emotion]}20` } }, item.emotion), h("time", { className: "muted", dateTime: item.createdAt }, new Date(item.createdAt).toLocaleString()), item.editedAt && h("small", { className: "timeline-edited-indicator" }, "Edited"))))),
+      h("div", { className: "timeline-card-head" }, h("div", { className: "timeline-author" }, profileButton(item.sender), h("div", null, h("div", { className: "timeline-people" }, profileName(item.sender), h("span", { className: "timeline-arrow", "aria-hidden": "true" }, " → "), profileName(item.recipient)), h("div", { className: "timeline-meta" }, h("span", { className: "timeline-emotion", style: { color: "#753D44", background: `${colors[item.emotion]}20` } }, item.emotion), h("time", { className: "muted", dateTime: item.createdAt }, new Date(item.createdAt).toLocaleString()), item.editedAt && h("small", { className: "timeline-edited-indicator" }, "Edited"))))),
       h("div", { className: "timeline-card-menu post-menu-wrap", "data-activity-menu": item.id }, h("button", { type: "button", className: "icon-btn timeline-menu-trigger", onClick: (event) => { event.stopPropagation(); setMenuOpen(menuOpen === item.id ? "" : item.id); }, "aria-label": "Activity actions", "aria-haspopup": "menu", "aria-expanded": menuOpen === item.id }, h(MoreHorizontal, { size: 18 })), menuOpen === item.id && h("div", { className: "post-menu timeline-activity-menu", role: "menu" }, menuItems)),
       item.message.trim() && h("p", null, item.message),
       item.attachment?.url && h("img", { src: assetUrl(item.attachment.url), alt: "Feeling attachment", className: "activity-attachment" }),
@@ -162,7 +165,7 @@ function SocialTimeline({ toast }) {
 
   const composer = h("form", { className: "timeline-compose neu-raised", onSubmit: send },
     h("h2", { className: "serif" }, "Share something real."),
-    h("div", { className: "emotion-select", role: "group", "aria-label": "Choose a feeling" }, emotions.map((name) => h("button", { type: "button", key: name, className: selectedEmotion === name ? "selected" : "", style: { color: colors[name] }, "aria-pressed": selectedEmotion === name, onClick: () => setSelectedEmotion(name) }, name))),
+    h("div", { className: "emotion-select", role: "group", "aria-label": "Choose a feeling" }, emotions.map((name) => h("button", { type: "button", key: name, className: selectedEmotion === name ? "selected" : "", style: { color: "#753D44" }, "aria-pressed": selectedEmotion === name, onClick: () => setSelectedEmotion(name) }, name))),
     h("label", { className: "field" }, h("span", null, "Who should receive it?"), h("select", { className: "input", value: audience, onChange: (event) => { setAudience(event.target.value); if (event.target.value !== "selected") setFriendSearch(""); } }, h("option", { value: "individual" }, "One friend"), h("option", { value: "selected" }, "Selected friends"), h("option", { value: "all" }, "All friends"))),
     friends.length ? audience === "individual" ? filterSelect(recipient, setRecipient, [["", "Choose a friend"], ...friends.map((friendItem) => [friendItem._id, friendItem.name])], "Choose a friend") : audience === "selected" ? friendSelector : h("p", { className: "muted" }, `This sends one private feeling to each of your ${friends.length} friends. Privacy settings apply to every recipient.`) : h(React.Fragment, null, friendsError && h("p", { className: "friend-discovery-error", role: "alert" }, friendsError), h(FriendDiscovery, { toast, compact: true, onFriendsChange: (rows) => { setFriendsError(""); setFriends(rows); setRecipient((old) => old || rows[0]?._id || ""); } })),
     h("textarea", { className: "input timeline-message", required: !attachmentFile, maxLength: 1200, value: message, onChange: (e) => setMessage(e.target.value), placeholder: "Write a little something…" }),

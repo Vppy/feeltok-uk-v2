@@ -5,6 +5,7 @@ const FriendshipSchema = new mongoose.Schema({
   userB: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true, index: true },
   requestedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true, validate: { validator: function (value) { return String(value) === String(this.userA) || String(value) === String(this.userB); }, message: "Requester must be a friendship participant." } },
   status: { type: String, enum: ["pending", "accepted", "declined", "removed"], default: "pending", index: true },
+  requestVersion: { type: Number, min: 1, default: 1 },
   respondedAt: { type: Date, default: null }
 }, { timestamps: true });
 

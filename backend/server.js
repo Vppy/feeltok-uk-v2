@@ -4,11 +4,15 @@ const { createApp } = require("./app");
 const { port, frontendOrigins, mongoUri } = require("./config/env");
 const { connectDatabase } = require("./config/db");
 const { attachSocket } = require("./socket");
+const { originAllowed } = require("./services/socket-origin");
 
 async function start() {
   const app = createApp();
   const server = http.createServer(app);
-  const io = new Server(server, { cors: { origin: frontendOrigins, credentials: true } });
+  const io = new Server(server, {
+    cors: { origin: (origin, callback) => callback(null, originAllowed(origin, frontendOrigins)), credentials: true },
+    allowRequest: (request, callback) => callback(null, originAllowed(request.headers.origin, frontendOrigins))
+  });
   app.set("io", io);
   attachSocket(io, app);
   const connected = await connectDatabase(mongoUri);

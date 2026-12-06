@@ -7,9 +7,13 @@ const { URL } = require("url");
 
 const root = path.resolve(__dirname);
 const requestedPort = process.argv[2] || process.env.PORT || "3000";
-const port = Number.parseInt(requestedPort, 10) || 3000;
+const parsedPort = Number.parseInt(requestedPort, 10);
+const port = Number.isNaN(parsedPort) ? 3000 : parsedPort;
 const spaRoutes = new Set(["/auth", "/invite", "/profile", "/notifications", "/settings"]);
 const noStoreExtensions = new Set([".html", ".jsx", ".ts", ".tsx", ".css"]);
+const allowedRootFiles = new Set(["/index.html", "/app.jsx", "/styles.css"]);
+const allowedDirectories = new Set(["/admin", "/calendar", "/chat", "/components", "/dashboard", "/lib", "/mindfulness", "/notifications", "/styles", "/timeline"]);
+const protectedPrefixes = ["/.git", "/.env", "/.vscode", "/backend", "/models", "/node_modules", "/package.json", "/package-lock.json", "/server.py", "/server.js", "/tailwind.config.js", "/README.md"];
 const mimeTypes = {
   ".html": "text/html",
   ".css": "text/css",
@@ -43,7 +47,21 @@ function isInsideRoot(filePath) {
   return relative === "" || (!relative.startsWith(".." + path.sep) && !path.isAbsolute(relative));
 }
 
+function normaliseRequestPath(requestPath) {
+  if (!requestPath || requestPath.includes("\\") || requestPath.split("/").includes("..")) return null;
+  const normalised = path.posix.normalize(requestPath);
+  return normalised.startsWith("/") ? normalised : null;
+}
+
+function isAllowedPath(requestPath) {
+  const normalised = normaliseRequestPath(requestPath);
+  if (!normalised || protectedPrefixes.some((prefix) => normalised === prefix || normalised.startsWith(prefix + "/"))) return false;
+  if (normalised === "/" || spaRoutes.has(normalised) || allowedRootFiles.has(normalised)) return true;
+  return [...allowedDirectories].some((directory) => normalised === directory || normalised.startsWith(directory + "/"));
+}
+
 function fileForPath(requestPath) {
+  if (!isAllowedPath(requestPath)) return null;
   const candidatePath = spaRoutes.has(requestPath) ? "/index.html" : requestPath;
   const filePath = path.resolve(root, "." + candidatePath);
   if (!isInsideRoot(filePath)) return null;
@@ -114,5 +132,5 @@ const server = http.createServer((request, response) => {
 });
 
 server.listen(port, "127.0.0.1", () => {
-  console.log(`FeelTok preview running at http://localhost:${port}`);
+  console.log(`FeelTok preview running at http://localhost:${server.address().port}`);
 });

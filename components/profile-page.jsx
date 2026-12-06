@@ -151,7 +151,20 @@ function FriendsSection({ onBackendError, onCount }) {
   const [selected, setSelected] = useState(null);
   const [removeId, setRemoveId] = useState(null);
   const [notice, setNotice] = useState("");
-  useEffect(() => { getFriendsResult().then((result) => { if (result.error) return onBackendError?.(apiErrorMessage(result)); const nextFriends = result.data?.friends || []; setFriends(nextFriends); onCount?.(nextFriends.length); }).finally(() => setLoading(false)); }, []);
+  useEffect(() => {
+    let active = true;
+    const load = () => getFriendsResult().then((result) => {
+      if (!active) return;
+      if (result.error) return onBackendError?.(apiErrorMessage(result));
+      const nextFriends = result.data?.friends || [];
+      setFriends(nextFriends);
+      onCount?.(nextFriends.length);
+    }).finally(() => { if (active) setLoading(false); });
+    load();
+    const socket = connectFeelSocket();
+    socket?.on("friendship:updated", load);
+    return () => { active = false; socket?.off("friendship:updated", load); socket?.disconnect(); };
+  }, []);
   const visible = friends.filter((friend) => friend.name.toLowerCase().includes(query.toLowerCase()));
   const friendRows = visible.map((friend) => {
     const actions = h("div", { className: "fs-friend-actions" }, h("button", { className: "btn btn-soft", type: "button", onClick: () => setSelected(friend) }, h(Eye, { size: 14 }), " View profile"), h("button", { className: "icon-btn fs-danger-icon", type: "button", "aria-label": "Remove " + friend.name, onClick: () => setRemoveId(friend.id) }, h(Trash2, { size: 16 })));

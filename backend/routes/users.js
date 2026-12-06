@@ -1,4 +1,5 @@
 const express = require("express");
+const rateLimit = require("express-rate-limit");
 const User = require("../../models/User");
 const Session = require("../../models/Session");
 const SecurityEvent = require("../../models/SecurityEvent");
@@ -10,10 +11,12 @@ const { buildUserExport } = require("../services/export");
 const { comparePassword, hashPassword, revokeAllSessions, revokeSession } = require("../services/auth");
 const { recordSecurityEvent } = require("../services/security");
 const { areFriends, friendshipBetween, isBlocked, pair, profileCanBeSeen } = require("../services/privacy");
+const { emitFriendshipUpdated } = require("../services/friendships");
 const { broadcastPresence, sendPresenceSnapshot, broadcastReadReceiptPreference } = require("../services/chat-privacy");
 const { imageIdFromUrl, imageUrl, assertOwnedImage, cleanupReplacedImage, deleteUserImages, withUserImageLock } = require("../services/image-storage");
 
 const router = express.Router();
+const searchRateLimit = rateLimit({ windowMs: 60 * 1000, limit: 60, standardHeaders: "draft-8", legacyHeaders: false, identifier: "user-search", keyGenerator: (req) => String(req.auth.user._id) });
 const EMOTION_NAMES = ["Love", "Gratitude", "Apology", "Appreciation", "Mindfulness", "Thank You"];
 const EMOTION_KEYS = { love: "Love", gratitude: "Gratitude", apology: "Apology", appreciation: "Appreciation", mindfulness: "Mindfulness", thanks: "Thank You" };
 const PRIVACY_ENUMS = {
@@ -311,8 +314,16 @@ router.get("/me/friends", async (req, res) => {
 
 router.delete("/me/friends/:id", async (req, res) => {
   const id = objectId(req.params.id, "User id");
-  await Friendship.findOneAndUpdate({ status: "accepted", $or: [{ userA: req.auth.user._id, userB: id }, { userA: id, userB: req.auth.user._id }] }, { $set: { status: "removed", respondedAt: new Date() } });
-  res.json({ data: { ok: true } });
+  const friendship = await Friendship.findOneAndUpdate(
+    { status: "accepted", $or: [{ userA: req.auth.user._id, userB: id }, { userA: id, userB: req.auth.user._id }] },
+    { $set: { status: "removed", respondedAt: new Date() }, $inc: { requestVersion: 1 } },
+    { new: true, runValidators: true }
+  );
+  if (!friendship) return res.status(404).json({ error: { code: "FRIENDSHIP_NOT_FOUND", message: "You are not currently friends with this person." } });
+  emitFriendshipUpdated(req.app, friendship, "friendship-removed");
+  const target = await User.findOne({ _id: id, deletedAt: null }).select("privacy blockedUsers").lean();
+  const requestAllowed = Boolean(target && !isBlocked(req.auth.user, id) && !isBlocked(target, req.auth.user._id) && target.privacy?.whoCanSendFriendRequests !== "no-one" && (target.privacy?.whoCanSendFriendRequests !== "friends-of-friends" || await areFriends(req.auth.user._id, id)));
+  res.json({ data: { ok: true, status: friendship.status, friendshipId: friendship._id, requestVersion: friendship.requestVersion || 1, requestAllowed } });
 });
 
 router.post("/me/friend-requests", async (req, res) => {
@@ -324,13 +335,27 @@ router.post("/me/friend-requests", async (req, res) => {
   const existing = await friendshipBetween(req.auth.user._id, id);
   if (existing?.status === "accepted") return res.status(409).json({ error: { code: "ALREADY_FRIENDS", message: "You are already friends with this person." } });
   if (existing?.status === "pending") return res.status(409).json({ error: { code: String(existing.requestedBy) === String(req.auth.user._id) ? "FRIEND_REQUEST_PENDING" : "FRIEND_REQUEST_RECEIVED", message: String(existing.requestedBy) === String(req.auth.user._id) ? "Friend request already sent." : "This person has already sent you a friend request." } });
-  const friendship = await Friendship.findOneAndUpdate(pair(req.auth.user._id, id), { $set: { requestedBy: req.auth.user._id, status: "pending", respondedAt: null } }, { upsert: true, new: true, setDefaultsOnInsert: true });
+  let friendship;
+  if (existing) {
+    friendship = await Friendship.findOneAndUpdate({ _id: existing._id, status: { $in: ["declined", "removed"] } }, { $set: { requestedBy: req.auth.user._id, status: "pending", respondedAt: null }, $inc: { requestVersion: 1 } }, { new: true, runValidators: true });
+  } else {
+    try {
+      const friendshipPair = pair(req.auth.user._id, id);
+      friendship = await Friendship.findOneAndUpdate(friendshipPair, { $setOnInsert: { ...friendshipPair, requestedBy: req.auth.user._id, status: "pending", respondedAt: null, requestVersion: 1 } }, { upsert: true, new: true, setDefaultsOnInsert: true, runValidators: true });
+    } catch (error) {
+      if (error.code !== 11000) throw error;
+      friendship = await friendshipBetween(req.auth.user._id, id);
+    }
+  }
+  if (!friendship || friendship.status !== "pending" || String(friendship.requestedBy) !== String(req.auth.user._id)) return res.status(409).json({ error: { code: "FRIEND_REQUEST_CHANGED", message: "This friendship changed while the request was being sent." } });
+  const requestVersion = friendship.requestVersion || 1;
   const { createNotification } = require("../services/notifications");
-  await createNotification({ app: req.app, user: target, actor: req.auth.user, kind: "invite", entityId: friendship._id, title: "New friend request", body: req.auth.user.name + " would like to connect.", dedupeKey: `friend-request:${friendship._id}` });
+  await createNotification({ app: req.app, user: target, actor: req.auth.user, kind: "invite", entityId: friendship._id, title: "New friend request", body: req.auth.user.name + " would like to connect.", dedupeKey: `friend-request:${friendship._id}:${requestVersion}`, metadata: { requestType: "incoming", requestVersion } });
+  emitFriendshipUpdated(req.app, friendship, "friend-request-sent");
   res.status(201).json({ data: { id: friendship._id, status: friendship.status } });
 });
 
-router.get("/search", async (req, res) => {
+router.get("/search", searchRateLimit, async (req, res) => {
   const search = String(req.query.query || "").trim();
   if (search.length < 2) return res.json({ data: { users: [] } });
   if (search.length > 80) throw validationError("Search is too long.");

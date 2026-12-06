@@ -1,8 +1,9 @@
 const Notification = require("../../models/Notification");
+const Friendship = require("../../models/Friendship");
 
 const preferenceForKind = {
   activity: "feelings",
-  acknowledgement: "reactions",
+  acknowledgement: "feelings",
   reaction: "reactions",
   message: "messages",
   invite: "friendRequests"
@@ -50,17 +51,39 @@ function isQuiet(user, now = new Date()) {
 async function createNotification({ app, user, actor = null, kind, entityId = null, title, body = "", dedupeKey = null, metadata = {} }) {
   const preference = preferenceForKind[kind];
   if (blockedEitherWay(user, actor) || (preference && user.notificationPreferences?.[preference] === false) || user.notificationPreferences?.inApp === false) return null;
-  const notification = await Notification.findOneAndUpdate(
-    dedupeKey ? { user: user._id, dedupeKey } : { user: user._id, kind, entityId, title, deletedAt: null },
-    { $setOnInsert: { user: user._id, actor, kind, entityId, dedupeKey, title, body, metadata, deliveredAt: new Date() } },
-    { upsert: true, new: true, setDefaultsOnInsert: true }
-  ).populate("actor", "name avatarUrl");
+  const query = dedupeKey ? { user: user._id, dedupeKey } : { user: user._id, kind, entityId, title, deletedAt: null };
+  const existing = await Notification.findOne(query).populate("actor", "name avatarUrl");
+  if (existing) return existing;
+  let notification;
+  try {
+    notification = await Notification.create({ user: user._id, actor, kind, entityId, dedupeKey, title, body, metadata, deliveredAt: new Date() });
+    await notification.populate("actor", "name avatarUrl");
+  } catch (error) {
+    if (error.code !== 11000) throw error;
+    return Notification.findOne(query).populate("actor", "name avatarUrl");
+  }
   const io = app?.get("io");
-  if (io && !isQuiet(user)) io.to("user:" + user._id).emit("notification:new", { notification: notificationPayload(notification) });
+  if (io && !isQuiet(user)) io.to("user:" + user._id).emit("notification:new", { notification: await notificationPayloadFor(notification, user._id) });
   return notification;
 }
 
-function notificationPayload(item) {
+function friendRequestState(item, viewerId, friendship) {
+  const unavailable = { status: "unavailable", canRespond: false };
+  if (!item || item.kind !== "invite" || !item.entityId || !viewerId || String(item.user) !== String(viewerId)) return unavailable;
+  if (!friendship || (String(friendship.userA) !== String(viewerId) && String(friendship.userB) !== String(viewerId))) return { status: "removed", canRespond: false };
+  const notificationVersion = Number(item.metadata?.requestVersion);
+  const friendshipVersion = Number(friendship.requestVersion || 1);
+  if (Number.isInteger(notificationVersion) && notificationVersion !== friendshipVersion) return { status: "superseded", canRespond: false };
+  if (!Number.isInteger(notificationVersion) && friendship.status === "pending" && friendship.updatedAt && item.createdAt && new Date(friendship.updatedAt) > new Date(item.createdAt)) return { status: "superseded", canRespond: false };
+  if (friendship.status === "pending") {
+    const incoming = String(friendship.requestedBy) !== String(viewerId);
+    return { status: incoming ? "pending-incoming" : "pending-outgoing", canRespond: incoming };
+  }
+  if (["accepted", "declined", "removed"].includes(friendship.status)) return { status: friendship.status, canRespond: false };
+  return unavailable;
+}
+
+function notificationPayload(item, viewerId = null, friendship = null) {
   if (!item) return null;
   return {
     id: item._id,
@@ -71,8 +94,23 @@ function notificationPayload(item) {
     body: item.body,
     readAt: item.readAt,
     createdAt: item.createdAt,
-    metadata: item.metadata
+    metadata: item.metadata,
+    friendRequest: friendRequestState(item, viewerId, friendship)
   };
 }
 
-module.exports = { createNotification, notificationPayload, preferenceForKind, isDndActive, isQuiet };
+async function notificationPayloadFor(item, viewerId) {
+  if (!item || item.kind !== "invite" || !item.entityId) return notificationPayload(item, viewerId, null);
+  const friendship = await Friendship.findById(item.entityId).select("userA userB requestedBy status requestVersion updatedAt").lean();
+  return notificationPayload(item, viewerId, friendship);
+}
+
+async function notificationPayloads(items, viewerId) {
+  const rows = Array.isArray(items) ? items : [];
+  const entityIds = rows.filter((item) => item.kind === "invite" && item.entityId).map((item) => item.entityId);
+  const friendships = entityIds.length ? await Friendship.find({ _id: { $in: entityIds } }).select("userA userB requestedBy status requestVersion updatedAt").lean() : [];
+  const byId = new Map(friendships.map((friendship) => [String(friendship._id), friendship]));
+  return rows.map((item) => notificationPayload(item, viewerId, byId.get(String(item.entityId))));
+}
+
+module.exports = { createNotification, notificationPayload, notificationPayloadFor, notificationPayloads, friendRequestState, preferenceForKind, isDndActive, isQuiet };

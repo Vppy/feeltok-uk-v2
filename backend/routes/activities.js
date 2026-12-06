@@ -9,6 +9,7 @@ const { areFriends, canInteract, isBlocked } = require("../services/privacy");
 const { createNotification } = require("../services/notifications");
 const { assertOwnedAttachment } = require("../services/image-storage");
 const { getActivityStats, recalculateEmotionIndex } = require("../services/activity-stats");
+const { EDIT_WINDOW_MS, canEditActivity } = require("../services/activity-policy");
 
 const router = express.Router();
 const EMOTIONS = ["Love", "Gratitude", "Apology", "Appreciation", "Mindfulness", "Thank You"];
@@ -107,8 +108,21 @@ router.post("/", async (req, res) => {
   if (!recipient) return res.status(404).json({ error: { code: "RECIPIENT_NOT_FOUND", message: "Recipient not found." } });
   if (!(await areFriends(req.auth.user._id, recipient._id))) return res.status(403).json({ error: { code: "RECIPIENT_NOT_ELIGIBLE", message: "Feelings can only be sent to accepted friends." } });
   if (!(await canInteract(req.auth.user, recipient, "whoCanSendFeelings"))) return res.status(403).json({ error: { code: "FEELING_NOT_ALLOWED", message: "This person is not accepting feelings from you." } });
+  const clientId = req.body.clientId === undefined ? undefined : requireString(req.body.clientId, "Client id", { max: 100 });
+  if (clientId) {
+    const existing = await Activity.findOne({ sender: req.auth.user._id, recipient: recipient._id, clientId }).populate("sender recipient", "name avatarUrl");
+    if (existing) return res.status(200).json({ data: payload(existing, req.auth.user._id) });
+  }
   const attachment = req.body.attachment ? await assertOwnedAttachment({ url: req.body.attachment.url, userId: req.auth.user._id, purpose: "activity" }) : undefined;
-  const item = await Activity.create({ sender: req.auth.user._id, recipient: recipient._id, emotion: emotion(req.body.emotion), message: requireString(req.body.message, "Message", { max: 1200 }), attachment });
+  let item;
+  try {
+    item = await Activity.create({ sender: req.auth.user._id, recipient: recipient._id, clientId, emotion: emotion(req.body.emotion), message: requireString(req.body.message, "Message", { max: 1200 }), attachment });
+  } catch (error) {
+    if (error.code !== 11000 || !clientId) throw error;
+    const raced = await Activity.findOne({ sender: req.auth.user._id, recipient: recipient._id, clientId }).populate("sender recipient", "name avatarUrl");
+    if (raced) return res.status(200).json({ data: payload(raced, req.auth.user._id) });
+    throw error;
+  }
   const populated = await Activity.findById(item._id).populate("sender recipient", "name avatarUrl");
   await Promise.all([recalculateEmotionIndex(req.auth.user._id), recalculateEmotionIndex(recipient._id)]);
   await createNotification({ app: req.app, user: recipient, actor: req.auth.user, kind: "activity", entityId: item._id, title: "A feeling for you", body: req.auth.user.name + " sent you a " + item.emotion.toLowerCase() + " feeling." });
@@ -139,6 +153,7 @@ router.post("/:id/acknowledge", async (req, res) => {
 router.patch("/:id", async (req, res) => {
   const item = await Activity.findOne({ _id: objectId(req.params.id), sender: req.auth.user._id });
   if (!item) return res.status(404).json({ error: { code: "ACTIVITY_NOT_FOUND", message: "Feeling not found." } });
+  if (!canEditActivity(item, req.auth.user._id)) return res.status(409).json({ error: { code: "FEELING_EDIT_EXPIRED", message: `Feelings can only be edited for ${EDIT_WINDOW_MS / 60000} minutes.` } });
   if (req.body.message !== undefined) item.message = requireString(req.body.message, "Message", { max: 1200 });
   item.editedAt = new Date();
   await item.save();

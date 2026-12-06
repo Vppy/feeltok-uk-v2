@@ -8,6 +8,7 @@ const PinnedMessageSchema = new mongoose.Schema({
 
 const ChatSchema = new mongoose.Schema({
   participants: { type: [{ type: mongoose.Schema.Types.ObjectId, ref: "User" }], required: true, validate: { validator: (value) => value.length >= 2 && new Set(value.map(String)).size === value.length, message: "A chat needs at least two unique participants." } },
+  directKey: { type: String, trim: true, default: undefined },
   title: { type: String, trim: true, maxlength: 120, default: null },
   group: { type: Boolean, default: false },
   lastMessageAt: { type: Date, default: null },
@@ -23,4 +24,6 @@ const ChatSchema = new mongoose.Schema({
 }, { timestamps: true });
 
 ChatSchema.index({ participants: 1 });
+ChatSchema.index({ participants: 1, lastMessageAt: -1, updatedAt: -1, _id: -1 });
+ChatSchema.index({ directKey: 1 }, { unique: true, partialFilterExpression: { directKey: { $type: "string" } } });
 module.exports = mongoose.models.Chat || mongoose.model("Chat", ChatSchema);

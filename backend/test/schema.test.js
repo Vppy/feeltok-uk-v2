@@ -27,9 +27,16 @@ test("assigned schemas validate profile, chat and relationship invariants withou
 
   const friendship = new Friendship({ userA: new mongoose.Types.ObjectId(), userB: new mongoose.Types.ObjectId(), requestedBy: new mongoose.Types.ObjectId() });
   await assert.rejects(friendship.validate(), (error) => Boolean(error.errors.requestedBy));
+  const validFriendship = new Friendship({ userA: user._id, userB: directUser._id, requestedBy: user._id });
+  await validFriendship.validate();
+  assert.equal(validFriendship.requestVersion, 1);
   const savedActivity = new Activity({ sender: user._id, recipient: directUser._id, emotion: "Gratitude", message: "Thank you", savedBy: [{ user: directUser._id }] });
   await savedActivity.validate();
   assert.equal(String(savedActivity.savedBy[0].user), String(directUser._id));
+  assert.equal(savedActivity.deletedAt, null);
+  const idempotentActivity = new Activity({ sender: user._id, recipient: directUser._id, clientId: "feeling-client-1", emotion: "Love", message: "One feeling" });
+  await idempotentActivity.validate();
+  assert.equal(idempotentActivity.clientId, "feeling-client-1");
   const dailyMood = new DailyMood({ user: user._id, dateKey: "2026-12-02", timezone: "Asia/Kolkata", mood: "Happy" });
   await dailyMood.validate();
   const invalidMood = new DailyMood({ user: user._id, dateKey: "02-12-2026", timezone: "Asia/Kolkata", mood: "Joyful" });

@@ -17,5 +17,6 @@ const MessageSchema = new mongoose.Schema({
 }, { timestamps: true });
 
 MessageSchema.index({ chat: 1, createdAt: -1 });
+MessageSchema.index({ chat: 1, sender: 1, "readBy.user": 1 });
 MessageSchema.index({ chat: 1, sender: 1, clientId: 1 }, { unique: true });
 module.exports = mongoose.models.Message || mongoose.model("Message", MessageSchema);

@@ -180,7 +180,7 @@ async function reciprocateActivity(id, input = {}) { return apiRequest(`/activit
 async function updateActivity(id, input) { return apiRequest(`/activities/${encodeURIComponent(id)}`, { method: "PATCH", body: input }); }
 async function deleteActivity(id) { return apiRequest(`/activities/${encodeURIComponent(id)}`, { method: "DELETE" }); }
 async function toggleActivitySaved(id) { return apiRequest(`/activities/${encodeURIComponent(id)}/save`, { method: "POST", body: {} }); }
-async function getChatsResult() { return apiRequest("/chats"); }
+async function getChatsResult(options = {}) { const query = new URLSearchParams(options); return apiRequest("/chats" + (query.toString() ? `?${query}` : "")); }
 async function createChat(input) { return apiRequest("/chats", { method: "POST", body: input }); }
 async function getChatMessages(id, options = {}) { const query = new URLSearchParams(options); return apiRequest(`/chats/${encodeURIComponent(id)}/messages${query.toString() ? `?${query}` : ""}`); }
 async function sendChatMessage(id, input) { return apiRequest(`/chats/${encodeURIComponent(id)}/messages`, { method: "POST", body: input }); }

@@ -1,0 +1,151 @@
+const Message = require("../../models/Message");
+const User = require("../../models/User");
+const { objectId, requireString } = require("../middleware/validation");
+const { createNotification } = require("./notifications");
+const { assertOwnedAttachment } = require("./image-storage");
+const { filterReadBy, readableReceiptUsers } = require("./chat-privacy");
+
+const EMOTION_KEYS = { love: "Love", gratitude: "Gratitude", apology: "Apology", appreciation: "Appreciation", mindfulness: "Mindfulness", thanks: "Thank You" };
+
+function messagePayload(message, pin = null, readableIds = null) {
+  return {
+    id: message._id,
+    chat: message.chat,
+    clientId: message.clientId,
+    sender: message.sender,
+    body: message.deletedAt ? "This message was deleted." : message.body,
+    emotion: message.emotion,
+    attachment: message.deletedAt ? null : message.attachment,
+    replyTo: message.replyTo,
+    forwardedFrom: message.forwardedFrom,
+    editedAt: message.editedAt,
+    deletedAt: message.deletedAt,
+    reactions: message.reactions || [],
+    deliveredAt: message.deliveredAt,
+    readBy: filterReadBy(message.readBy, readableIds),
+    createdAt: message.createdAt
+  };
+}
+
+function populateMessage(query) {
+  return query
+    .populate("sender", "name avatarUrl")
+    .populate({ path: "replyTo", select: "body sender deletedAt", populate: { path: "sender", select: "name avatarUrl" } });
+}
+
+function activeMute(settings, now = new Date()) {
+  if (!settings?.muted) return false;
+  return !settings.mutedUntil || new Date(settings.mutedUntil) > now;
+}
+
+async function hasOtherSocket(io, room, userId) {
+  if (!io) return false;
+  const sockets = await io.in(room).fetchSockets();
+  return sockets.some((socket) => String(socket.data?.user?._id || socket.data?.user?.id) !== String(userId));
+}
+
+async function emitConversationUpdate(io, chat, message) {
+  if (!io || !chat?.participants?.length || !message) return;
+  const readableIds = await readableReceiptUsers(chat.participants);
+  const safeMessage = { ...message, readBy: filterReadBy(message.readBy, readableIds) };
+  const updates = await Promise.all(chat.participants.map(async (userId) => ({
+    userId: String(userId),
+    unreadCount: await Message.countDocuments({ chat: chat._id, deletedAt: null, sender: { $ne: userId }, "readBy.user": { $ne: userId } })
+  })));
+  for (const update of updates) {
+    io.to("user:" + update.userId).emit("conversation:updated", {
+      chat: chat._id,
+      chatId: chat._id,
+      message: safeMessage,
+      lastMessage: safeMessage,
+      lastMessageAt: safeMessage.createdAt,
+      unreadCount: update.unreadCount
+    });
+  }
+}
+
+async function findExistingMessage(chatId, userId, clientId) {
+  return populateMessage(Message.findOne({ chat: chatId, sender: userId, clientId }));
+}
+
+/**
+ * The REST and Socket.IO transports use this same idempotent write path. The
+ * caller has already checked that the user belongs to the conversation and
+ * can interact with it.
+ */
+async function sendChatMessage({ chat, user, input = {}, io, app }) {
+  const clientId = requireString(input.clientId, "Client id", { max: 100 });
+  const readableIds = await readableReceiptUsers(chat.participants);
+  const existing = await findExistingMessage(chat._id, user._id, clientId);
+  if (existing) return { payload: messagePayload(existing, null, readableIds), duplicate: true };
+
+  const body = requireString(input.body, "Message", { max: 4000 });
+  const attachment = input.attachment ? await assertOwnedAttachment({ url: input.attachment.url, userId: user._id, purpose: "message" }) : undefined;
+  const replyTo = input.replyTo ? objectId(input.replyTo, "Reply message id") : null;
+  if (replyTo && !(await Message.exists({ _id: replyTo, chat: chat._id, deletedAt: null }))) {
+    const error = new Error("The message being replied to was not found in this conversation.");
+    error.statusCode = 422;
+    error.code = "VALIDATION_ERROR";
+    throw error;
+  }
+
+  let message;
+  try {
+    message = await Message.create({
+      chat: chat._id,
+      sender: user._id,
+      clientId,
+      body,
+      emotion: EMOTION_KEYS[input.emotion] || input.emotion || null,
+      attachment,
+      replyTo
+    });
+  } catch (error) {
+    // The unique compound index makes retries safe even when two transports
+    // race before either one can see the first write.
+    if (error.code === 11000) {
+      const raced = await findExistingMessage(chat._id, user._id, clientId);
+      if (raced) return { payload: messagePayload(raced, null, readableIds), duplicate: true };
+    }
+    throw error;
+  }
+
+  if (await hasOtherSocket(io, "chat:" + chat._id, user._id)) {
+    message.deliveredAt = new Date();
+    await message.save();
+  }
+  chat.lastMessageAt = message.createdAt || new Date();
+  await chat.save();
+
+  const populated = await populateMessage(Message.findById(message._id));
+  const payload = messagePayload(populated, null, readableIds);
+  io?.to("chat:" + chat._id).emit("message:new", payload);
+  await emitConversationUpdate(io, chat, payload);
+
+  const recipients = await User.find({ _id: { $in: chat.participants, $ne: user._id }, deletedAt: null });
+  await Promise.allSettled(recipients.map(async (recipient) => {
+    const settings = chat.settings.find((row) => String(row.user) === String(recipient._id));
+    if (!activeMute(settings)) {
+      return createNotification({
+        app,
+        user: recipient,
+        actor: user,
+        kind: "message",
+        entityId: chat._id,
+        dedupeKey: "message:" + message._id,
+        title: "New message",
+        body: user.name + " sent you a message."
+      });
+    }
+    return null;
+  }));
+  return { payload, duplicate: false };
+}
+
+async function removeUserFromChatRoom(io, chatId, userId) {
+  if (!io) return;
+  const sockets = await io.in("user:" + userId).fetchSockets();
+  await Promise.all(sockets.map((socket) => socket.leave("chat:" + chatId)));
+}
+
+module.exports = { emitConversationUpdate, messagePayload, removeUserFromChatRoom, sendChatMessage };

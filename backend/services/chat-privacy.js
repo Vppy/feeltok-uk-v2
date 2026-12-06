@@ -2,6 +2,9 @@ const Friendship = require("../../models/Friendship");
 const User = require("../../models/User");
 const Chat = require("../../models/Chat");
 
+const PRESENCE_WRITE_INTERVAL_MS = 30_000;
+const lastSeenWrites = new Map();
+
 function userId(value) {
   const id = value?._id || value?.id || value;
   return id === undefined || id === null ? "" : String(id);
@@ -21,21 +24,28 @@ function filterReadBy(readBy, readableIds) {
 
 async function hasOnlineSocket(io, id) {
   if (!io || !id) return false;
+  const localRoom = io.sockets?.adapter?.rooms?.get("user:" + id);
+  if (localRoom?.size) return true;
   const sockets = await io.in("user:" + id).fetchSockets();
   return sockets.length > 0;
 }
 
+async function visiblePresenceForTargets(io, viewer, targets = []) {
+  const viewerId = viewer?._id || viewer;
+  const viewerBlocked = new Set((viewer?.blockedUsers || []).map((id) => String(id)));
+  return Promise.all(targets.map(async (target) => {
+    if (!target) return { online: false, lastSeenAt: null };
+    const blocked = viewerBlocked.has(String(target._id)) || (target.blockedUsers || []).some((id) => String(id) === String(viewerId));
+    if (blocked) return { online: false, lastSeenAt: null };
+    const online = target.privacy?.onlineStatus !== false && await hasOnlineSocket(io, target._id);
+    return { online, lastSeenAt: target.privacy?.lastSeen !== false ? target.lastSeenAt || null : null };
+  }));
+}
+
 async function visiblePresence(io, viewerId, target) {
-  if (!target) return { online: false, lastSeenAt: null };
-  const blocked = (target.blockedUsers || []).some((id) => String(id) === String(viewerId));
-  if (blocked) return { online: false, lastSeenAt: null };
-  const viewer = await User.findById(viewerId).select("blockedUsers").lean();
-  if ((viewer?.blockedUsers || []).some((id) => String(id) === String(target._id))) return { online: false, lastSeenAt: null };
-  const online = target.privacy?.onlineStatus !== false && await hasOnlineSocket(io, target._id);
-  return {
-    online,
-    lastSeenAt: target.privacy?.lastSeen !== false ? target.lastSeenAt || null : null
-  };
+  let viewer = viewerId && typeof viewerId === "object" && viewerId._id ? viewerId : null;
+  if (!viewer) viewer = await User.findById(viewerId).select("_id blockedUsers").lean();
+  return (await visiblePresenceForTargets(io, viewer, [target]))[0] || { online: false, lastSeenAt: null };
 }
 
 async function friendshipIds(id) {
@@ -67,16 +77,21 @@ async function sendPresenceSnapshot(io, viewerId) {
   if (!viewer) return;
   const ids = await friendshipIds(viewerId);
   const targets = await User.find({ _id: { $in: ids }, deletedAt: null, deactivatedAt: null }).select("_id privacy blockedUsers lastSeenAt").lean();
-  for (const target of targets) {
-    const value = await visiblePresence(io, viewerId, target);
+  const values = await visiblePresenceForTargets(io, viewer, targets);
+  for (const [index, target] of targets.entries()) {
+    const value = values[index];
     io.to("user:" + viewerId).emit("presence", { userId: target._id, ...value });
   }
 }
 
-async function touchLastSeen(id) {
+async function touchLastSeen(id, { force = false } = {}) {
   if (!id) return null;
+  const key = String(id);
   const lastSeenAt = new Date();
+  const previous = lastSeenWrites.get(key);
+  if (!force && previous && lastSeenAt.getTime() - previous.getTime() < PRESENCE_WRITE_INTERVAL_MS) return previous;
   await User.updateOne({ _id: id, deletedAt: null, deactivatedAt: null }, { $set: { lastSeenAt } });
+  lastSeenWrites.set(key, lastSeenAt);
   return lastSeenAt;
 }
 
@@ -89,4 +104,4 @@ async function broadcastReadReceiptPreference(io, id, enabled) {
   }
 }
 
-module.exports = { userId, readableReceiptUsers, filterReadBy, visiblePresence, broadcastPresence, sendPresenceSnapshot, touchLastSeen, broadcastReadReceiptPreference };
+module.exports = { userId, readableReceiptUsers, filterReadBy, visiblePresence, visiblePresenceForTargets, broadcastPresence, sendPresenceSnapshot, touchLastSeen, broadcastReadReceiptPreference };

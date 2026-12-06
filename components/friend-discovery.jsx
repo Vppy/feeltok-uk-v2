@@ -1,6 +1,7 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { ArrowRight, Search, UserPlus } from "lucide-react";
 import { apiErrorMessage, getFriendsResult, searchUsersResult, sendFriendRequest } from "../lib/api.ts";
+import { connectFeelSocket } from "../lib/socket.ts";
 import Avatar from "./avatar.jsx";
 
 const h = React.createElement;
@@ -11,6 +12,21 @@ function FriendDiscovery({ toast, compact = false, onFriendsChange }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [sending, setSending] = useState("");
+  const queryRef = useRef("");
+
+  useEffect(() => { queryRef.current = query; }, [query]);
+
+  useEffect(() => {
+    const socket = connectFeelSocket();
+    if (!socket) return undefined;
+    const refresh = () => {
+      const value = queryRef.current.trim();
+      if (value.length < 2) return;
+      searchUsersResult(value).then((result) => { if (!result.error) setResults(result.data?.users || []); });
+    };
+    socket.on("friendship:updated", refresh);
+    return () => { socket.off("friendship:updated", refresh); socket.disconnect(); };
+  }, []);
 
   useEffect(() => {
     const value = query.trim();
