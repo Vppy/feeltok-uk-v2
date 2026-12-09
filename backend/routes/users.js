@@ -54,9 +54,7 @@ function timeValue(value, field) {
 }
 
 function timezoneValue(value) {
-  if (value === "browser") return value;
-  if (typeof value !== "string" || value.length > 100) throw validationError("Time zone is invalid.");
-  try { new Intl.DateTimeFormat("en-US", { timeZone: value }).format(); } catch { throw validationError("Time zone is invalid."); }
+  if (!isValidIanaTimezone(value)) throw validationError("Time zone is invalid.");
   return value;
 }
 
@@ -292,16 +290,26 @@ router.post("/me/deactivate", async (req, res) => {
 router.delete("/me", async (req, res) => {
   const password = passwordValue(req.body.password);
   const user = await User.findById(req.auth.user._id).select("+passwordHash");
+  if (!user) return res.status(404).json({ error: { code: "ACCOUNT_UNAVAILABLE", message: "This account is unavailable." } });
   if (!(await comparePassword(password, user.passwordHash))) return res.status(401).json({ error: { code: "PASSWORD_INVALID", message: "The password is incorrect." } });
   return withUserImageLock(user._id, async () => {
-    user.deletedAt = new Date();
-    user.deactivatedAt = new Date();
-    await user.save();
-    await deleteUserImages(user._id);
-    await revokeAllSessions(user._id, "account_deleted");
-    await recordSecurityEvent({ user, type: "account_deleted", req });
+    try {
+      await deleteUserAccount(user._id);
+    } catch (error) {
+      if (error.code === "ACCOUNT_DELETION_TRANSACTION_UNSUPPORTED") {
+        return res.status(503).json({ error: { code: error.code, message: error.message } });
+      }
+      throw error;
+    }
+
     clearSessionCookie(res);
-    res.status(202).json({ data: { ok: true, message: "Account deletion has been recorded for the retention workflow." } });
+    res.status(202).json({
+      data: {
+        ok: true,
+        message: "Account deletion completed. Stored-file cleanup has been queued.",
+        cleanupStatus: "queued"
+      }
+    });
   });
 });
 

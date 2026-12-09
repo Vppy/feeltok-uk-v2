@@ -25,7 +25,7 @@ router.post("/attachment", requireDatabase, authenticate, upload.single("file"),
   if (!req.file) return res.status(422).json({ error: { code: "IMAGE_REQUIRED", message: "Choose a JPG, PNG or WebP image." } });
   const purpose = String(req.body?.purpose || "");
   if (!["activity", "message"].includes(purpose)) return res.status(422).json({ error: { code: "IMAGE_PURPOSE_INVALID", message: "Image purpose is invalid." } });
-  const data = await storeAttachmentImage({ userId: req.auth.user._id, purpose, file: req.file });
+  const data = await withUserImageLock(req.auth.user._id, () => storeAttachmentImage({ userId: req.auth.user._id, purpose, file: req.file }));
   res.status(201).json({ data });
 });
 

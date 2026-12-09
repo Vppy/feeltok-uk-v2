@@ -122,23 +122,39 @@ async function sendChatMessage({ chat, user, input = {}, io, app }) {
   io?.to("chat:" + chat._id).emit("message:new", payload);
   await emitConversationUpdate(io, chat, payload);
 
-  const recipients = await User.find({ _id: { $in: chat.participants, $ne: user._id }, deletedAt: null });
-  await Promise.allSettled(recipients.map(async (recipient) => {
-    const settings = chat.settings.find((row) => String(row.user) === String(recipient._id));
-    if (!activeMute(settings)) {
-      return createNotification({
-        app,
-        user: recipient,
-        actor: user,
-        kind: "message",
-        entityId: chat._id,
-        dedupeKey: "message:" + message._id,
-        title: "New message",
-        body: user.name + " sent you a message."
-      });
-    }
-    return null;
-  }));
+  const recipients = await User.find({
+    _id: { $in: chat.participants, $ne: user._id },
+    deletedAt: null
+  });
+  const notificationRecipients = recipients.filter((recipient) => {
+    const settings = chat.settings.find(
+      (row) => String(row.user) === String(recipient._id)
+    );
+
+    return !activeMute(settings);
+  });
+
+  try {
+    await createNotificationsBatch({
+      app,
+      users: notificationRecipients,
+      actor: user,
+      kind: "message",
+      entityId: chat._id,
+      dedupeKey: "message:" + message._id,
+      title: "New message",
+      body: user.name + " sent you a message."
+    });
+  } catch (error) {
+    const code = typeof error?.code === "string" && /^[A-Z0-9_]{1,60}$/.test(error.code)
+      ? error.code
+      : "NOTIFICATION_FAILED";
+    console.warn(JSON.stringify({
+      level: "warn",
+      event: "chat.message_notification_failed",
+      code
+    }));
+  }
   return { payload, duplicate: false };
 }
 

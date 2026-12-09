@@ -5,7 +5,7 @@ const cookieParser = require("cookie-parser");
 const rateLimit = require("express-rate-limit");
 const crypto = require("crypto");
 const { frontendOrigins, trustProxy } = require("./config/env");
-const { databaseStatus } = require("./config/db");
+const { databaseStatus, requireDatabase } = require("./config/db");
 const { csrfProtection } = require("./middleware/csrf");
 const { notFound, errorHandler } = require("./middleware/errors");
 
@@ -58,6 +58,12 @@ function createApp() {
     const database = databaseStatus();
     const ready = database.state === "connected" && database.readyState === 1;
     res.status(ready ? 200 : 503).json({ ok: ready, database });
+  });
+  app.use("/api", (req, res, next) => {
+    if (req.method === "GET" && req.originalUrl.split("?")[0] === "/api/auth/csrf") {
+      return next();
+    }
+    return requireDatabase(req, res, next);
   });
 
   app.use("/api/auth", require("./routes/auth"));
