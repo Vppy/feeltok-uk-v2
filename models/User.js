@@ -1,4 +1,5 @@
 const mongoose = require("mongoose");
+const { DEFAULT_TIMEZONE, isValidIanaTimezone } = require("../lib/timezone");
 
 const StatusSchema = new mongoose.Schema({
   text: { type: String, trim: true, maxlength: 80 },
@@ -49,7 +50,11 @@ const UserSchema = new mongoose.Schema({
     start: { type: String, default: "22:00" },
     end: { type: String, default: "07:00" },
     days: { type: [String], default: ["mon", "tue", "wed", "thu", "sun"] },
-    timezone: { type: String, default: "browser" }
+    timezone: {
+      type: String,
+      default: DEFAULT_TIMEZONE,
+      validate: { validator: isValidIanaTimezone, message: "Time zone must be a valid IANA identifier." }
+    }
   },
   blockedUsers: [{ type: mongoose.Schema.Types.ObjectId, ref: "User" }],
   theme: { type: String, enum: ["whistler", "ink"], default: "whistler" },

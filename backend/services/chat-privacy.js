@@ -29,17 +29,78 @@ async function hasOnlineSocket(io, id) {
   const sockets = await io.in("user:" + id).fetchSockets();
   return sockets.length > 0;
 }
+async function hasOnlineSockets(io, ids) {
+  const uniqueIds = [...new Set(ids.map(String))];
 
+  if (!io || !uniqueIds.length) return new Set();
+
+  const onlineIds = new Set();
+
+  // Check locally connected sockets first
+  for (const id of uniqueIds) {
+    const room = io.sockets?.adapter?.rooms?.get("user:" + id);
+    if (room?.size) onlineIds.add(id);
+  }
+
+  const remainingIds = uniqueIds.filter((id) => !onlineIds.has(id));
+
+  if (!remainingIds.length) return onlineIds;
+
+  // Fetch sockets for all remaining users in one operation
+  const sockets = await io
+    .in(remainingIds.map((id) => "user:" + id))
+    .fetchSockets();
+
+  for (const socket of sockets) {
+    for (const id of remainingIds) {
+      if (socket.rooms?.has("user:" + id)) {
+        onlineIds.add(id);
+      }
+    }
+  }
+
+  return onlineIds;
+}
 async function visiblePresenceForTargets(io, viewer, targets = []) {
   const viewerId = viewer?._id || viewer;
-  const viewerBlocked = new Set((viewer?.blockedUsers || []).map((id) => String(id)));
-  return Promise.all(targets.map(async (target) => {
-    if (!target) return { online: false, lastSeenAt: null };
-    const blocked = viewerBlocked.has(String(target._id)) || (target.blockedUsers || []).some((id) => String(id) === String(viewerId));
-    if (blocked) return { online: false, lastSeenAt: null };
-    const online = target.privacy?.onlineStatus !== false && await hasOnlineSocket(io, target._id);
-    return { online, lastSeenAt: target.privacy?.lastSeen !== false ? target.lastSeenAt || null : null };
-  }));
+  const viewerBlocked = new Set(
+    (viewer?.blockedUsers || []).map((id) => String(id))
+  );
+
+  const validTargets = targets.filter(Boolean);
+
+  const onlineIds = await hasOnlineSockets(
+    io,
+    validTargets
+      .filter((target) => target.privacy?.onlineStatus !== false)
+      .map((target) => target._id)
+  );
+
+  return targets.map((target) => {
+    if (!target) {
+      return { online: false, lastSeenAt: null };
+    }
+
+    const blocked =
+      viewerBlocked.has(String(target._id)) ||
+      (target.blockedUsers || []).some(
+        (id) => String(id) === String(viewerId)
+      );
+
+    if (blocked) {
+      return { online: false, lastSeenAt: null };
+    }
+
+    return {
+      online:
+        target.privacy?.onlineStatus !== false &&
+        onlineIds.has(String(target._id)),
+      lastSeenAt:
+        target.privacy?.lastSeen !== false
+          ? target.lastSeenAt || null
+          : null
+    };
+  });
 }
 
 async function visiblePresence(io, viewerId, target) {
@@ -104,4 +165,4 @@ async function broadcastReadReceiptPreference(io, id, enabled) {
   }
 }
 
-module.exports = { userId, readableReceiptUsers, filterReadBy, visiblePresence, visiblePresenceForTargets, broadcastPresence, sendPresenceSnapshot, touchLastSeen, broadcastReadReceiptPreference };
+module.exports = { userId, readableReceiptUsers, filterReadBy, visiblePresence, visiblePresenceForTargets,hasOnlineSockets,broadcastPresence, sendPresenceSnapshot, touchLastSeen, broadcastReadReceiptPreference };

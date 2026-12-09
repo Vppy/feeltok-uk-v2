@@ -4,6 +4,7 @@ const User = require("../../models/User");
 
 const BUCKET_NAME = "profileImages";
 const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
+const MAX_USER_STORAGE_BYTES = 25 * 1024 * 1024;
 const MAX_DIMENSION = 8192;
 const MAX_PIXELS = 25_000_000;
 const SUPPORTED_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
@@ -150,6 +151,9 @@ async function cleanupReplacedImage({ oldId, newId, userId, purpose }) {
 async function storeUserImage({ userId, purpose, file }) {
   const fields = fieldFor(purpose);
   const processed = await processImageBuffer(file.buffer, file.mimetype);
+
+  await assertUserStorageQuota(userId, processed.buffer.length);
+
   const bucket = getBucket();
   const id = new mongoose.Types.ObjectId();
   const filename = String(userId) + "-" + purpose + "-" + id + "." + processed.format;
@@ -270,10 +274,12 @@ module.exports = {
   findImage,
   assertOwnedAttachment,
   assertOwnedImage,
+  assertUserStorageQuota,
+  MAX_USER_STORAGE_BYTES,
   processImageBuffer,
   storeUserImage,
   storeAttachmentImage,
-  deleteUserImages,
+  cleanupDeletedUserImages,
   cleanupReplacedImage,
   withUserImageLock,
   getBucket

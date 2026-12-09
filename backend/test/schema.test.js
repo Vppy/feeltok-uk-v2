@@ -18,12 +18,28 @@ test("assigned schemas validate profile, chat and relationship invariants withou
   const directUser = new User({ name: "Direct Registration", email: "direct@example.com", passwordHash: "hash" });
   await directUser.validate();
   assert.equal(directUser.inviteId, null);
+  assert.equal(directUser.dnd.timezone, "Asia/Kolkata");
+  const invalidTimezoneUser = new User({ name: "Invalid Time Zone", email: "timezone@example.com", passwordHash: "hash", dnd: { timezone: "browser" } });
+  await assert.rejects(invalidTimezoneUser.validate(), (error) => Boolean(error.errors["dnd.timezone"]));
 
   const invalidUser = new User({ name: "Example Person", email: "not-an-email", passwordHash: "hash", inviteId, avatarPosition: { objectPosition: "bad", zoom: 3 } });
   await assert.rejects(invalidUser.validate(), (error) => Boolean(error.errors.email && error.errors["avatarPosition.objectPosition"] && error.errors["avatarPosition.zoom"]));
 
   const shortChat = new Chat({ participants: [new mongoose.Types.ObjectId()] });
   await assert.rejects(shortChat.validate(), (error) => Boolean(error.errors.participants));
+  const groupOwner = new mongoose.Types.ObjectId();
+  const groupChat = new Chat({
+    participants: [groupOwner, new mongoose.Types.ObjectId(), new mongoose.Types.ObjectId()],
+    group: true,
+    owner: groupOwner,
+    admins: [groupOwner]
+  });
+  await groupChat.validate();
+  const ownerlessGroup = new Chat({
+    participants: [new mongoose.Types.ObjectId(), new mongoose.Types.ObjectId()],
+    group: true
+  });
+  await assert.rejects(ownerlessGroup.validate(), (error) => Boolean(error.errors.owner && error.errors.admins));
 
   const friendship = new Friendship({ userA: new mongoose.Types.ObjectId(), userB: new mongoose.Types.ObjectId(), requestedBy: new mongoose.Types.ObjectId() });
   await assert.rejects(friendship.validate(), (error) => Boolean(error.errors.requestedBy));
@@ -34,6 +50,21 @@ test("assigned schemas validate profile, chat and relationship invariants withou
   await savedActivity.validate();
   assert.equal(String(savedActivity.savedBy[0].user), String(directUser._id));
   assert.equal(savedActivity.deletedAt, null);
+  const deletedActivity = new Activity({
+    sender: user._id,
+    recipient: directUser._id,
+    emotion: "Deleted",
+    message: "This feeling is no longer available.",
+    deletedAt: new Date()
+  });
+  await deletedActivity.validate();
+  const invalidDeletedActivity = new Activity({
+    sender: user._id,
+    recipient: directUser._id,
+    emotion: "Deleted",
+    message: "A new activity cannot use the tombstone emotion."
+  });
+  await assert.rejects(invalidDeletedActivity.validate(), (error) => Boolean(error.errors.emotion));
   const idempotentActivity = new Activity({ sender: user._id, recipient: directUser._id, clientId: "feeling-client-1", emotion: "Love", message: "One feeling" });
   await idempotentActivity.validate();
   assert.equal(idempotentActivity.clientId, "feeling-client-1");
@@ -43,6 +74,18 @@ test("assigned schemas validate profile, chat and relationship invariants withou
   await assert.rejects(invalidMood.validate(), (error) => Boolean(error.errors.dateKey && error.errors.mood));
   const mindfulnessSession = new MindfulnessSession({ user: user._id, activity: "Breathing", minutes: 3 });
   await mindfulnessSession.validate();
+  const activeMindfulnessSession = new MindfulnessSession({
+    user: user._id,
+    activity: "Breathing",
+    minutes: 3,
+    status: "in-progress",
+    startedAt: new Date(),
+    completedAt: null
+  });
+  await activeMindfulnessSession.validate();
+  const activeSessionIndex = MindfulnessSession.schema.indexes().find(([, options]) => options.name === "mindfulness_one_active_session_per_user");
+  assert.equal(activeSessionIndex[1].unique, true);
+  assert.equal(activeSessionIndex[1].partialFilterExpression.status, "in-progress");
   const invalidMindfulnessSession = new MindfulnessSession({ user: user._id, activity: "Unknown", minutes: 0 });
   await assert.rejects(invalidMindfulnessSession.validate(), (error) => Boolean(error.errors.activity && error.errors.minutes));
 });

@@ -7,13 +7,15 @@ const Friendship = require("../../models/Friendship");
 const { requireDatabase } = require("../config/db");
 const { authenticate, publicUser, clearSessionCookie } = require("../middleware/auth");
 const { objectId, optionalString, requireString, passwordValue, validationError, enumValue, plainObject, booleanValue, email } = require("../middleware/validation");
-const { buildUserExport } = require("../services/export");
+const { createUserExportStream } = require("../services/export");
 const { comparePassword, hashPassword, revokeAllSessions, revokeSession } = require("../services/auth");
 const { recordSecurityEvent } = require("../services/security");
-const { areFriends, friendshipBetween, isBlocked, pair, profileCanBeSeen } = require("../services/privacy");
-const { emitFriendshipUpdated } = require("../services/friendships");
+const { areFriends, friendshipBetween, isBlocked, pair } = require("../services/privacy");
+const { emitFriendshipUpdated, getMutualFriends, getMutualFriendsByTarget } = require("../services/friendships");
 const { broadcastPresence, sendPresenceSnapshot, broadcastReadReceiptPreference } = require("../services/chat-privacy");
-const { imageIdFromUrl, imageUrl, assertOwnedImage, cleanupReplacedImage, deleteUserImages, withUserImageLock } = require("../services/image-storage");
+const { imageIdFromUrl, imageUrl, assertOwnedImage, cleanupReplacedImage, withUserImageLock } = require("../services/image-storage");
+const { deleteUserAccount } = require("../services/account-deletion");
+const { isValidIanaTimezone } = require("../../lib/timezone");
 
 const router = express.Router();
 const searchRateLimit = rateLimit({ windowMs: 60 * 1000, limit: 60, standardHeaders: "draft-8", legacyHeaders: false, identifier: "user-search", keyGenerator: (req) => String(req.auth.user._id) });
@@ -222,10 +224,26 @@ router.post("/me/password", async (req, res) => {
   res.json({ data: { ok: true } });
 });
 
-router.get("/me/data-export", async (req, res) => {
+router.get("/me/data-export", (req, res, next) => {
   res.set("Cache-Control", "no-store");
   res.set("Content-Disposition", "attachment; filename=feeltok-data-export.json");
-  res.json({ data: await buildUserExport(req.auth.user) });
+  res.type("application/json");
+  const stream = createUserExportStream(req.auth.user);
+  stream.once("error", (error) => {
+    if (req.aborted || res.destroyed) return;
+    console.error(`[Data export] Stream failed (${error.name || "Error"}).`);
+    stream.unpipe(res);
+    if (!res.headersSent) {
+      res.removeHeader("Content-Disposition");
+      next(error);
+    } else {
+      res.destroy();
+    }
+  });
+  res.once("close", () => {
+    if (!res.writableFinished) stream.destroy();
+  });
+  stream.pipe(res);
 });
 
 router.get("/me/sessions", async (req, res) => {
@@ -330,7 +348,10 @@ router.delete("/me/friends/:id", async (req, res) => {
   if (!friendship) return res.status(404).json({ error: { code: "FRIENDSHIP_NOT_FOUND", message: "You are not currently friends with this person." } });
   emitFriendshipUpdated(req.app, friendship, "friendship-removed");
   const target = await User.findOne({ _id: id, deletedAt: null }).select("privacy blockedUsers").lean();
-  const requestAllowed = Boolean(target && !isBlocked(req.auth.user, id) && !isBlocked(target, req.auth.user._id) && target.privacy?.whoCanSendFriendRequests !== "no-one" && (target.privacy?.whoCanSendFriendRequests !== "friends-of-friends" || await areFriends(req.auth.user._id, id)));
+  const mutualFriends = target && target.privacy?.whoCanSendFriendRequests === "friends-of-friends"
+    ? await getMutualFriends(req.auth.user, target)
+    : [];
+  const requestAllowed = Boolean(target && !isBlocked(req.auth.user, id) && !isBlocked(target, req.auth.user._id) && target.privacy?.whoCanSendFriendRequests !== "no-one" && (target.privacy?.whoCanSendFriendRequests !== "friends-of-friends" || mutualFriends.length > 0));
   res.json({ data: { ok: true, status: friendship.status, friendshipId: friendship._id, requestVersion: friendship.requestVersion || 1, requestAllowed } });
 });
 
@@ -339,10 +360,10 @@ router.post("/me/friend-requests", async (req, res) => {
   if (String(id) === String(req.auth.user._id)) throw validationError("You cannot send a request to yourself.");
   const target = await User.findOne({ _id: id, deletedAt: null });
   if (!target || isBlocked(req.auth.user, id) || isBlocked(target, req.auth.user._id)) return res.status(404).json({ error: { code: "USER_NOT_FOUND", message: "User not found." } });
-  if (target.privacy?.whoCanSendFriendRequests === "no-one" || (target.privacy?.whoCanSendFriendRequests === "friends-of-friends" && !(await areFriends(req.auth.user._id, id)))) return res.status(403).json({ error: { code: "FRIEND_REQUEST_NOT_ALLOWED", message: "This person is not accepting friend requests from you." } });
   const existing = await friendshipBetween(req.auth.user._id, id);
   if (existing?.status === "accepted") return res.status(409).json({ error: { code: "ALREADY_FRIENDS", message: "You are already friends with this person." } });
   if (existing?.status === "pending") return res.status(409).json({ error: { code: String(existing.requestedBy) === String(req.auth.user._id) ? "FRIEND_REQUEST_PENDING" : "FRIEND_REQUEST_RECEIVED", message: String(existing.requestedBy) === String(req.auth.user._id) ? "Friend request already sent." : "This person has already sent you a friend request." } });
+  if (target.privacy?.whoCanSendFriendRequests === "no-one" || (target.privacy?.whoCanSendFriendRequests === "friends-of-friends" && !(await getMutualFriends(req.auth.user, target)).length)) return res.status(403).json({ error: { code: "FRIEND_REQUEST_NOT_ALLOWED", message: "This person is not accepting friend requests from you." } });
   let friendship;
   if (existing) {
     friendship = await Friendship.findOneAndUpdate({ _id: existing._id, status: { $in: ["declined", "removed"] } }, { $set: { requestedBy: req.auth.user._id, status: "pending", respondedAt: null }, $inc: { requestVersion: 1 } }, { new: true, runValidators: true });
@@ -368,22 +389,41 @@ router.get("/search", searchRateLimit, async (req, res) => {
   if (search.length < 2) return res.json({ data: { users: [] } });
   if (search.length > 80) throw validationError("Search is too long.");
   const expression = new RegExp(search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
-  const candidates = await User.find({ _id: { $ne: req.auth.user._id, $nin: req.auth.user.blockedUsers || [] }, name: expression, blockedUsers: { $ne: req.auth.user._id }, deletedAt: null, deactivatedAt: null, $or: [{ "privacy.profileVisibility": "everyone" }, { "privacy.profileVisibility": "friends", "privacy.whoCanSendFriendRequests": "everyone" }] }).select("name story avatarUrl coverUrl favoriteEmotion status privacy blockedUsers createdAt").limit(40).lean();
+  const candidates = await User.find({ _id: { $ne: req.auth.user._id, $nin: req.auth.user.blockedUsers || [] }, name: expression, blockedUsers: { $ne: req.auth.user._id }, deletedAt: null, deactivatedAt: null, $or: [{ "privacy.profileVisibility": "everyone" }, { "privacy.profileVisibility": "friends", "privacy.whoCanSendFriendRequests": { $in: ["everyone", "friends-of-friends"] } }] }).select("name story avatarUrl coverUrl favoriteEmotion status privacy blockedUsers createdAt").limit(40).lean();
+  const candidateIds = candidates.map((user) => user._id);
+  const [relationships, mutualFriendsByTarget] = await Promise.all([
+    candidateIds.length
+      ? Friendship.find({ $or: [{ userA: req.auth.user._id, userB: { $in: candidateIds } }, { userB: req.auth.user._id, userA: { $in: candidateIds } }] }).lean()
+      : [],
+    getMutualFriendsByTarget(req.auth.user, candidates)
+  ]);
+  const relationshipByUser = new Map(relationships.map((row) => [
+    String(row.userA) === String(req.auth.user._id) ? String(row.userB) : String(row.userA),
+    row
+  ]));
   const discoverable = [];
   for (const user of candidates) {
     if (isBlocked(user, req.auth.user._id)) continue;
-    const canSeeProfile = await profileCanBeSeen(req.auth.user, user);
-    if (canSeeProfile || user.privacy?.profileVisibility === "friends" && user.privacy?.whoCanSendFriendRequests === "everyone") discoverable.push({ user, canSeeProfile });
+    const relationship = relationshipByUser.get(String(user._id));
+    const visibility = user.privacy?.profileVisibility || "friends";
+    const canSeeProfile = visibility === "everyone" || (visibility === "friends" && relationship?.status === "accepted");
+    const mutualFriends = mutualFriendsByTarget.get(String(user._id)) || [];
+    const canRequest = user.privacy?.whoCanSendFriendRequests !== "no-one" &&
+      (user.privacy?.whoCanSendFriendRequests !== "friends-of-friends" || mutualFriends.length > 0) &&
+      !isBlocked(req.auth.user, user._id) && !isBlocked(user, req.auth.user._id);
+    const discoverableByRequestPrivacy = user.privacy?.whoCanSendFriendRequests === "everyone" ||
+      (user.privacy?.whoCanSendFriendRequests === "friends-of-friends" && mutualFriends.length > 0);
+    if (canSeeProfile || discoverableByRequestPrivacy) {
+      discoverable.push({ user, canSeeProfile, relationship, requestAllowed: canRequest, mutualFriendsCount: mutualFriends.length });
+    }
   }
-  const relationships = discoverable.length ? await Friendship.find({ $or: [{ userA: req.auth.user._id, userB: { $in: discoverable.map(({ user }) => user._id) } }, { userB: req.auth.user._id, userA: { $in: discoverable.map(({ user }) => user._id) } }] }).lean() : [];
-  const statusFor = (userId) => {
-    const friendship = relationships.find((row) => String(row.userA) === String(userId) || String(row.userB) === String(userId));
+  const statusFor = (friendship) => {
     if (!friendship) return "none";
     if (friendship.status === "accepted") return "friends";
     if (friendship.status === "pending") return String(friendship.requestedBy) === String(req.auth.user._id) ? "pending-sent" : "pending-received";
     return "none";
   };
-  res.json({ data: { users: discoverable.slice(0, 20).map(({ user, canSeeProfile }) => ({ ...(canSeeProfile ? safeProfile(user) : { id: user._id, name: user.name, story: "", avatarUrl: null, coverUrl: null }), connectionStatus: statusFor(user._id) })) } });
+  res.json({ data: { users: discoverable.slice(0, 20).map(({ user, canSeeProfile, relationship, requestAllowed, mutualFriendsCount }) => ({ ...(canSeeProfile ? safeProfile(user) : { id: user._id, name: user.name, story: "", avatarUrl: null, coverUrl: null }), connectionStatus: statusFor(relationship), requestAllowed, mutualFriendsCount })) } });
 });
 
 router.get("/:id", async (req, res) => {
@@ -393,7 +433,8 @@ router.get("/:id", async (req, res) => {
   if (!visible || isBlocked(req.auth.user, user._id) || isBlocked(user, req.auth.user._id)) return res.status(403).json({ error: { code: "PROFILE_PRIVATE", message: "This profile is not available to you." } });
   const friendship = String(req.auth.user._id) === String(user._id) ? null : await Friendship.findOne({ $or: [{ userA: req.auth.user._id, userB: user._id }, { userA: user._id, userB: req.auth.user._id }] }).select("status").lean();
   const friendshipStatus = String(req.auth.user._id) === String(user._id) ? "self" : friendship?.status === "accepted" ? "friends" : friendship?.status === "pending" ? "pending" : "not-friends";
-  res.json({ data: { user: { ...safeProfile(user), friendshipStatus } } });
+  const mutualFriends = await getMutualFriends(req.auth.user, user);
+  res.json({ data: { user: { ...safeProfile(user), friendshipStatus, mutualFriends: mutualFriends.map(safeProfile) } } });
 });
 
 module.exports = router;

@@ -110,7 +110,20 @@ function Dashboard({ toast }) {
   const dailyMax = Math.max(1, ...dailyRows.map((item) => item.sent + item.received));
   const recentSent = data.activities.filter((item) => String(item.sender?.id) === String(user._id)).slice(0, 4);
   const recentReceived = data.activities.filter((item) => String(item.recipient?.id) === String(user._id)).slice(0, 4);
-  const activityRows = (rows, received) => rows.length ? rows.map((item) => h("article", { key: item.id, className: "home-activity-row" }, h("span", { className: "home-emotion-mark", style: { color: "#2A1A1D", background: `${colours[item.emotion]}45` } }, item.emotion.slice(0, 1)), h("div", { className: "home-activity-copy" }, h("b", null, received ? `From ${item.sender?.name}` : `To ${item.recipient?.name}`), h("p", null, item.message), h("small", { className: "muted" }, stamp(item.createdAt)), item.attachment?.url && h("img", { src: assetUrl(item.attachment.url), alt: "Feeling attachment", className: "home-activity-image" }), h("button", { type: "button", className: "home-view-activity", onClick: () => { history.pushState({}, "", `/timeline?activityId=${encodeURIComponent(item.id)}`); dispatchEvent(new PopStateEvent("popstate")); } }, "View in Timeline")), received && h("div", { className: "home-activity-actions" }, !item.acknowledgedAt && h("button", { className: "btn btn-soft home-ack", onClick: () => acknowledge(item) }, h(Check, { size: 14 }), " Acknowledge"), h("button", { className: "btn btn-soft home-ack", onClick: () => reciprocate(item) }, "Reciprocate")))) : h("div", { className: "home-empty" }, h("p", null, received ? "No feelings received yet." : "No feelings sent yet."));
+  const activityRows = (rows, received) => rows.length ? rows.map((item) => {
+    const deleted = Boolean(item.isDeleted || item.deletedAt);
+    return h("article", { key: item.id, className: "home-activity-row" },
+      h("span", { className: "home-emotion-mark", style: { color: "#2A1A1D", background: `${colours[item.emotion] || "#B8AEB0"}45` } }, deleted ? "—" : (item.emotion || "?").slice(0, 1)),
+      h("div", { className: "home-activity-copy" },
+        h("b", null, received ? `From ${item.sender?.name}` : `To ${item.recipient?.name}`),
+        h("p", null, deleted ? "This feeling is no longer available." : item.message),
+        h("small", { className: "muted" }, stamp(item.createdAt)),
+        !deleted && item.attachment?.url && h("img", { src: assetUrl(item.attachment.url), alt: "Feeling attachment", className: "home-activity-image" }),
+        h("button", { type: "button", className: "home-view-activity", onClick: () => { history.pushState({}, "", `/timeline?activityId=${encodeURIComponent(item.id)}`); dispatchEvent(new PopStateEvent("popstate")); } }, "View in Timeline")),
+      received && !deleted && h("div", { className: "home-activity-actions" },
+        !item.acknowledgedAt && h("button", { className: "btn btn-soft home-ack", onClick: () => acknowledge(item) }, h(Check, { size: 14 }), " Acknowledge"),
+        h("button", { className: "btn btn-soft home-ack", onClick: () => reciprocate(item) }, "Reciprocate")));
+  }) : h("div", { className: "home-empty" }, h("p", null, received ? "No feelings received yet." : "No feelings sent yet."));
   const periodRows = [["This week", stats.weekly], ["This month", stats.monthly]];
   const moodCard = h("section", { className: "card home-card home-mood-card" },
     h("div", { className: "between home-section-heading" }, h("div", null, h("div", { className: "eyebrow" }, "A small check-in"), h("h2", { className: "serif" }, "Today’s mood")), h("span", { className: "home-mood-private" }, "Private")),

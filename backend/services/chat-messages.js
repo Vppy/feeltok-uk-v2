@@ -1,11 +1,16 @@
 const Message = require("../../models/Message");
 const User = require("../../models/User");
 const { objectId, requireString } = require("../middleware/validation");
-const { createNotification } = require("./notifications");
+const { createNotificationsBatch } = require("./notifications");
 const { assertOwnedAttachment } = require("./image-storage");
 const { filterReadBy, readableReceiptUsers } = require("./chat-privacy");
 
 const EMOTION_KEYS = { love: "Love", gratitude: "Gratitude", apology: "Apology", appreciation: "Appreciation", mindfulness: "Mindfulness", thanks: "Thank You" };
+
+function safeReplyTo(replyTo) {
+  if (!replyTo?.deletedAt) return replyTo;
+  return { _id: replyTo._id, sender: replyTo.sender, body: "This message was deleted.", deletedAt: replyTo.deletedAt };
+}
 
 function messagePayload(message, pin = null, readableIds = null) {
   return {
@@ -14,10 +19,10 @@ function messagePayload(message, pin = null, readableIds = null) {
     clientId: message.clientId,
     sender: message.sender,
     body: message.deletedAt ? "This message was deleted." : message.body,
-    emotion: message.emotion,
+    emotion: message.deletedAt ? null : message.emotion,
     attachment: message.deletedAt ? null : message.attachment,
-    replyTo: message.replyTo,
-    forwardedFrom: message.forwardedFrom,
+    replyTo: message.deletedAt ? null : safeReplyTo(message.replyTo),
+    forwardedFrom: message.deletedAt ? null : message.forwardedFrom,
     editedAt: message.editedAt,
     deletedAt: message.deletedAt,
     reactions: message.reactions || [],
@@ -44,22 +49,73 @@ async function hasOtherSocket(io, room, userId) {
   return sockets.some((socket) => String(socket.data?.user?._id || socket.data?.user?.id) !== String(userId));
 }
 
+
 async function emitConversationUpdate(io, chat, message) {
   if (!io || !chat?.participants?.length || !message) return;
+
   const readableIds = await readableReceiptUsers(chat.participants);
-  const safeMessage = { ...message, readBy: filterReadBy(message.readBy, readableIds) };
-  const updates = await Promise.all(chat.participants.map(async (userId) => ({
-    userId: String(userId),
-    unreadCount: await Message.countDocuments({ chat: chat._id, deletedAt: null, sender: { $ne: userId }, "readBy.user": { $ne: userId } })
-  })));
-  for (const update of updates) {
-    io.to("user:" + update.userId).emit("conversation:updated", {
+  const safeMessage = {
+    ...message,
+    readBy: filterReadBy(message.readBy, readableIds)
+  };
+
+  const participantIds = chat.participants.map(
+    (userId) => userId?._id || userId
+  );
+
+  // Calculate unread counts for all participants in one query
+  const unreadRows = await Message.aggregate([
+    {
+      $match: {
+        chat: chat._id,
+        deletedAt: null
+      }
+    },
+    {
+      $project: {
+        sender: 1,
+        unreadFor: {
+          $setDifference: [
+            participantIds,
+            {
+              $map: {
+                input: { $ifNull: ["$readBy", []] },
+                as: "receipt",
+                in: "$$receipt.user"
+              }
+            }
+          ]
+        }
+      }
+    },
+    { $unwind: "$unreadFor" },
+    {
+      $match: {
+        $expr: { $ne: ["$sender", "$unreadFor"] }
+      }
+    },
+    {
+      $group: {
+        _id: "$unreadFor",
+        count: { $sum: 1 }
+      }
+    }
+  ]);
+
+  const unreadByUser = new Map(
+    unreadRows.map((row) => [String(row._id), row.count])
+  );
+
+  for (const userId of participantIds) {
+    const id = String(userId);
+
+    io.to("user:" + id).emit("conversation:updated", {
       chat: chat._id,
       chatId: chat._id,
       message: safeMessage,
       lastMessage: safeMessage,
       lastMessageAt: safeMessage.createdAt,
-      unreadCount: update.unreadCount
+      unreadCount: unreadByUser.get(id) || 0
     });
   }
 }

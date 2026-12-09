@@ -10,6 +10,7 @@ const MessageSchema = new mongoose.Schema({
   replyTo: { type: mongoose.Schema.Types.ObjectId, ref: "Message", default: null },
   forwardedFrom: { type: mongoose.Schema.Types.ObjectId, ref: "Message", default: null },
   editedAt: { type: Date, default: null },
+  editVersion: { type: Number, default: 0, min: 0 },
   deletedAt: { type: Date, default: null },
   reactions: [{ user: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true }, emotion: { type: String, enum: ["Love", "Gratitude", "Apology", "Appreciation", "Mindfulness", "Thank You"], default: null }, emoji: { type: String, maxlength: 20, default: null }, createdAt: { type: Date, default: Date.now } }],
   deliveredAt: { type: Date, default: null },
@@ -19,4 +20,5 @@ const MessageSchema = new mongoose.Schema({
 MessageSchema.index({ chat: 1, createdAt: -1 });
 MessageSchema.index({ chat: 1, sender: 1, "readBy.user": 1 });
 MessageSchema.index({ chat: 1, sender: 1, clientId: 1 }, { unique: true });
+MessageSchema.index({ body: "text" });
 module.exports = mongoose.models.Message || mongoose.model("Message", MessageSchema);

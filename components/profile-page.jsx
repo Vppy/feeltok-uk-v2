@@ -400,11 +400,12 @@ function PublicProfilePage({ userId }) {
   if (error) return h("div", { className: "feature-page fs-page fs-empty-card neu-raised", role: "alert" }, h("h2", { className: "serif" }, "Profile unavailable"), h("p", { className: "muted" }, error), h("button", { className: "btn btn-soft", type: "button", onClick: () => go("/timeline") }, "Back to Timeline"));
   if (!profile) return h("div", { className: "feature-page fs-page fs-empty-card neu-raised", role: "status" }, h("h2", { className: "serif" }, "Loading profile…"));
   const favorite = EMOTIONS.find((emotion) => emotion[0] === profile.favoriteEmotion || emotion[1] === profile.favoriteEmotion);
+  const mutualFriends = profile.mutualFriends || [];
   return h("div", { className: "feature-page fs-page profile-page public-profile-page" },
     h("button", { className: "btn btn-soft public-profile-back", type: "button", onClick: () => go("/timeline") }, "Back to Timeline"),
     h("section", { className: "fs-section-card neu-raised public-profile-hero" },
       h("div", { className: "public-profile-cover", style: profile.coverUrl ? { backgroundImage: `url(${assetUrl(profile.coverUrl)})` } : undefined }),
-      h("div", { className: "public-profile-identity" }, h(Avatar, { className: "fs-avatar public-profile-avatar", name: profile.name, src: profile.avatarUrl, large: true }), h("div", null, h("span", { className: "eyebrow orange" }, "FeelTok connection"), h("h1", { className: "serif" }, profile.name), profile.story && h("p", { className: "muted" }, profile.story), profile.status?.text && h("span", { className: "fs-status-pill" }, profile.status.text))),
+      h("div", { className: "public-profile-identity" }, h(Avatar, { className: "fs-avatar public-profile-avatar", name: profile.name, src: profile.avatarUrl, large: true }), h("div", null, h("span", { className: "eyebrow orange" }, "FeelTok connection"), h("h1", { className: "serif" }, profile.name), profile.story && h("p", { className: "muted" }, profile.story), profile.status?.text && h("span", { className: "fs-status-pill" }, profile.status.text), mutualFriends.length > 0 && h("p", { className: "muted" }, "Mutual friends: ", mutualFriends.slice(0, 3).map((friend) => friend.name).join(", "), mutualFriends.length > 3 ? ` and ${mutualFriends.length - 3} more` : ""))),
       favorite && h("div", { className: "fs-favourite-chip public-profile-favourite", style: { "--emotion-color": favorite[2] } }, h(favorite[3], { size: 16 }), " Favourite: ", h("strong", null, favorite[0]))
     )
   );

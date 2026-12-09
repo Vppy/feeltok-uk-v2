@@ -12,6 +12,8 @@ const ChatSchema = new mongoose.Schema({
   pairKey: { type: String, trim: true, default: undefined },
   title: { type: String, trim: true, maxlength: 120, default: null },
   group: { type: Boolean, default: false },
+  owner: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
+  admins: { type: [{ type: mongoose.Schema.Types.ObjectId, ref: "User" }], default: [] },
   lastMessageAt: { type: Date, default: null },
   pinnedMessages: { type: [PinnedMessageSchema], default: [], validate: { validator: (value) => new Set((value || []).map((row) => String(row.message))).size === (value || []).length, message: "A message can only be pinned once in a conversation." } },
   settings: [{

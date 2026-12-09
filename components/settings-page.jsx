@@ -37,6 +37,16 @@ const MUTE_OPTIONS = [
   ["until-enabled", "Until manually enabled"]
 ];
 
+function validTimezone(value) {
+  if (typeof value !== "string") return false;
+  try { new Intl.DateTimeFormat("en-US", { timeZone: value }); return true; } catch { return false; }
+}
+
+function deviceTimezone() {
+  const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  return validTimezone(timezone) ? timezone : "Asia/Kolkata";
+}
+
 function mutePreference(user) {
   const preferences = user?.notificationPreferences || {};
   if (!preferences.muteLabel) return null;
@@ -95,7 +105,7 @@ function PasswordField({ id, label, value, visible, onChange, onToggle, placehol
 function SettingsPage({ onAccountChange, onLogout }) {
   const [privacy, setPrivacy] = useState({ profile: "friends", online: true, seen: true, receipts: true, feelings: "everyone", messages: "friends", requests: "everyone" });
   const [preferences, setPreferences] = useState({ feelings: true, messages: true, requests: true, reactions: true });
-  const [dnd, setDnd] = useState({ enabled: false, start: "22:00", end: "07:00", days: ["mon", "tue", "wed", "thu", "sun"], timezone: "browser" });
+  const [dnd, setDnd] = useState({ enabled: false, start: "22:00", end: "07:00", days: ["mon", "tue", "wed", "thu", "sun"], timezone: deviceTimezone() });
   const [mute, setMute] = useState(null);
   const [emailOpen, setEmailOpen] = useState(false);
   const [passwordOpen, setPasswordOpen] = useState(false);
@@ -147,7 +157,8 @@ function SettingsPage({ onAccountChange, onLogout }) {
       const p = user.privacy || {}; const n = user.notificationPreferences || {};
       setPrivacy({ profile: p.profileVisibility || "friends", online: p.onlineStatus !== false, seen: p.lastSeen !== false, receipts: p.readReceipts !== false, feelings: p.whoCanSendFeelings || "everyone", messages: p.whoCanSendMessages || "friends", requests: p.whoCanSendFriendRequests || "everyone" });
       setPreferences({ feelings: n.feelings !== false, messages: n.messages !== false, requests: n.friendRequests !== false, reactions: n.reactions !== false });
-      setDnd(user.dnd || dnd); setMute(mutePreference(user));
+      const savedDnd = user.dnd || {};
+      setDnd({ ...dnd, ...savedDnd, timezone: validTimezone(savedDnd.timezone) ? savedDnd.timezone : deviceTimezone() }); setMute(mutePreference(user));
     }).catch(() => setBackendError("Unable to connect to the server."));
   }, []);
 
@@ -236,9 +247,98 @@ function SettingsPage({ onAccountChange, onLogout }) {
   const muteSummary = h("div", { className: "fs-mute-summary" }, h(Clock, { size: 16 }), h("div", null, h("strong", null, mute ? "Notifications muted" : "Temporary mute"), h("small", { className: "muted" }, mute ? mute.label : "Notifications are not muted.")), h("button", { className: "btn btn-soft", type: "button", onClick: () => updateMute(mute ? null : { value: "1h", label: "1 hour" }) }, mute ? "Unmute" : "Mute for 1 hour"));
   const notificationSection = h(SettingSection, { icon: Bell, eyebrow: "Notifications", title: "Choose what finds you" }, notificationToggles, muteSummary);
 
-  const privacyControls = h(SettingSection, { icon: Shield, eyebrow: "Boundaries", title: "Who can reach you?" }, h("div", { className: "fs-choice-stack" }, h(ChoiceField, { id: "feeling-privacy", label: "Who can send me feelings?", description: "Control who can send emotional check-ins.", value: privacy.feelings, onChange: (value) => savePrivacy({ ...privacy, feelings: value }), options: [["everyone", "Everyone"], ["friends", "Friends only"], ["no-one", "No one"]] }), h(ChoiceField, { id: "message-privacy", label: "Who can send me messages?", description: "Prepare messaging permissions for future enforcement.", value: privacy.messages, onChange: (value) => savePrivacy({ ...privacy, messages: value }), options: [["everyone", "Everyone"], ["friends", "Friends only"], ["no-one", "No one"]] }), h(ChoiceField, { id: "request-privacy", label: "Who can send me friend requests?", description: "Uses the existing invitation-based friendship flow.", value: privacy.requests, onChange: (value) => savePrivacy({ ...privacy, requests: value }), options: [["everyone", "Everyone"], ["friends-of-friends", "Friends of friends, when supported"], ["no-one", "No one"]] })));
+  const privacyControls = h(SettingSection, { icon: Shield, eyebrow: "Boundaries", title: "Who can reach you?" }, h("div", { className: "fs-choice-stack" }, h(ChoiceField, { id: "feeling-privacy", label: "Who can send me feelings?", description: "Control who can send emotional check-ins.", value: privacy.feelings, onChange: (value) => savePrivacy({ ...privacy, feelings: value }), options: [["everyone", "Everyone"], ["friends", "Friends only"], ["no-one", "No one"]] }), h(ChoiceField, { id: "message-privacy", label: "Who can send me messages?", description: "Prepare messaging permissions for future enforcement.", value: privacy.messages, onChange: (value) => savePrivacy({ ...privacy, messages: value }), options: [["everyone", "Everyone"], ["friends", "Friends only"], ["no-one", "No one"]] }), h(ChoiceField, { id: "request-privacy", label: "Who can send me friend requests?", description: "Friends of friends must share a visible accepted friend.", value: privacy.requests, onChange: (value) => savePrivacy({ ...privacy, requests: value }), options: [["everyone", "Everyone"], ["friends-of-friends", "Friends of friends"], ["no-one", "No one"]] })));
 
-  const dndSection = h(SettingSection, { icon: Moon, eyebrow: "Gentle boundaries", title: "Do Not Disturb" }, h("div", { className: "fs-dnd-status" }, h("div", null, h("strong", null, dnd.enabled ? "Do Not Disturb is on" : "Do Not Disturb is off"), h("small", { className: "muted" }, dnd.enabled ? "Notifications will be quiet during your schedule." : "Set a quiet rhythm for notification preferences.")), h("button", { className: "fs-switch " + (dnd.enabled ? "on" : ""), type: "button", role: "switch", "aria-checked": dnd.enabled, "aria-label": "Do Not Disturb", onClick: () => saveDnd({ ...dnd, enabled: !dnd.enabled }) }, h("i", null))), h("div", { className: "fs-dnd-grid" }, h("div", { className: "field" }, h("label", { htmlFor: "dnd-start" }, "Starts"), h("input", { className: "input", id: "dnd-start", type: "time", value: dnd.start, onChange: (event) => saveDnd({ ...dnd, start: event.target.value }) })), h("div", { className: "field" }, h("label", { htmlFor: "dnd-end" }, "Ends"), h("input", { className: "input", id: "dnd-end", type: "time", value: dnd.end, onChange: (event) => saveDnd({ ...dnd, end: event.target.value }) }))), h("div", { className: "fs-day-picker" }, h("span", { className: "eyebrow" }, "Applies on"), h("div", null, WEEKDAYS.map(([value, label]) => h("button", { className: "fs-day-button " + (dnd.days.includes(value) ? "active" : ""), type: "button", key: value, onClick: () => toggleDay(value), "aria-pressed": dnd.days.includes(value) }, label)))), h("div", { className: "fs-timezone-row" }, h(Globe2, { size: 15 }), h("label", { htmlFor: "dnd-timezone" }, "Time zone"), h("select", { className: "input", id: "dnd-timezone", value: dnd.timezone, onChange: (event) => saveDnd({ ...dnd, timezone: event.target.value }) }, h("option", { value: "browser" }, "Your browser time zone"), h("option", { value: "Asia/Calcutta" }, "Asia / Calcutta"), h("option", { value: "Europe/London" }, "Europe / London"))), h("small", { className: "fs-preview-note" }, "Your schedule is saved with the account settings service."));
+  const dndTimezoneOptions = [...new Set([dnd.timezone, deviceTimezone(), "Asia/Kolkata", "Europe/London"].filter(validTimezone))];
+  const dndSection = h(
+    SettingSection,
+    { icon: Moon, eyebrow: "Gentle boundaries", title: "Do Not Disturb" },
+    h(
+      "div",
+      { className: "fs-dnd-status" },
+      h(
+        "div",
+        null,
+        h("strong", null, dnd.enabled ? "Do Not Disturb is on" : "Do Not Disturb is off"),
+        h("small", { className: "muted" }, dnd.enabled ? "Notifications will be quiet during your schedule." : "Set a quiet rhythm for notification preferences.")
+      ),
+      h(
+        "button",
+        {
+          className: "fs-switch " + (dnd.enabled ? "on" : ""),
+          type: "button",
+          role: "switch",
+          "aria-checked": dnd.enabled,
+          "aria-label": "Do Not Disturb",
+          onClick: () => saveDnd({ ...dnd, enabled: !dnd.enabled })
+        },
+        h("i", null)
+      )
+    ),
+    h(
+      "div",
+      { className: "fs-dnd-grid" },
+      h(
+        "div",
+        { className: "field" },
+        h("label", { htmlFor: "dnd-start" }, "Starts"),
+        h("input", { className: "input", id: "dnd-start", type: "time", value: dnd.start, onChange: (event) => saveDnd({ ...dnd, start: event.target.value }) })
+      ),
+      h(
+        "div",
+        { className: "field" },
+        h("label", { htmlFor: "dnd-end" }, "Ends"),
+        h("input", { className: "input", id: "dnd-end", type: "time", value: dnd.end, onChange: (event) => saveDnd({ ...dnd, end: event.target.value }) })
+      )
+    ),
+    h(
+      "div",
+      { className: "fs-day-picker" },
+      h("span", { className: "eyebrow" }, "Applies on"),
+      h(
+        "div",
+        null,
+        WEEKDAYS.map(([value, label]) => h(
+          "button",
+          {
+            className: "fs-day-button " + (dnd.days.includes(value) ? "active" : ""),
+            type: "button",
+            key: value,
+            onClick: () => toggleDay(value),
+            "aria-pressed": dnd.days.includes(value)
+          },
+          label
+        ))
+      )
+    ),
+    h(
+      "div",
+      { className: "fs-timezone-row" },
+      h(Globe2, { size: 15 }),
+      h("label", { htmlFor: "dnd-timezone" }, "Time zone"),
+      h(
+        "select",
+        {
+          className: "input",
+          id: "dnd-timezone",
+          value: dnd.timezone,
+          onChange: (event) => saveDnd({ ...dnd, timezone: event.target.value })
+        },
+        dndTimezoneOptions.map((timezone) => h(
+          "option",
+          { value: timezone, key: timezone },
+          timezone === deviceTimezone()
+            ? "Your device (" + timezone + ")"
+            : timezone === "Asia/Kolkata"
+              ? "Asia / Kolkata"
+              : timezone === "Europe/London"
+                ? "Europe / London"
+                : timezone
+        ))
+      ),
+      h("small", { className: "fs-preview-note" }, "Your schedule is saved with the account settings service.")
+    )
+  );
 
   const blockedIds = new Set(blocked.map((person) => String(person.id || person._id)));
   const availableBlockFriends = friends.filter((person) => !blockedIds.has(String(person.id || person._id)) && String(person.id || person._id) !== String(account?.id || account?._id));
