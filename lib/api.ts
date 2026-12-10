@@ -48,22 +48,32 @@ async function apiRequest(path, init = {}) {
   const method = (init.method || "GET").toUpperCase();
   const headers = { ...(init.headers || {}) };
   let body = init.body;
-  try {
-    if (method !== "GET" && method !== "HEAD" && method !== "OPTIONS") headers["X-CSRF-Token"] = await ensureCsrf();
-    if (body && !(body instanceof FormData)) {
-      headers["Content-Type"] = "application/json";
-      if (typeof body !== "string") body = JSON.stringify(body);
-    }
-    const response = await fetch(apiUrl(path), { ...init, method, body, headers, credentials: "include" });
-    const payload = await readBody(response);
-    if (!response.ok) {
-      const error = payload.error || { code: "REQUEST_FAILED" };
-      return { error: { ...error, message: clientErrorMessage(error, response.status) }, status: response.status };
-    }
-    return { data: payload.data, status: response.status };
-  } catch (error) {
-    return { error: { code: "NETWORK_ERROR", message: API_ERROR_MESSAGES.NETWORK_ERROR }, status: 0 };
+  if (body && !(body instanceof FormData)) {
+    headers["Content-Type"] = "application/json";
+    if (typeof body !== "string") body = JSON.stringify(body);
   }
+  const mutating = method !== "GET" && method !== "HEAD" && method !== "OPTIONS";
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      if (mutating) headers["X-CSRF-Token"] = await ensureCsrf();
+      const response = await fetch(apiUrl(path), { ...init, method, body, headers, credentials: "include" });
+      const payload = await readBody(response);
+      if (!response.ok) {
+        const error = payload.error || { code: "REQUEST_FAILED" };
+        // The server rotates the CSRF token on login/logout. Discard the cached
+        // token and retry the write once with a fresh one.
+        if (response.status === 403 && error.code === "CSRF_INVALID" && attempt === 0) {
+          csrfToken = undefined;
+          continue;
+        }
+        return { error: { ...error, message: clientErrorMessage(error, response.status) }, status: response.status };
+      }
+      return { data: payload.data, status: response.status };
+    } catch (error) {
+      return { error: { code: "NETWORK_ERROR", message: API_ERROR_MESSAGES.NETWORK_ERROR }, status: 0 };
+    }
+  }
+  return { error: { code: "CSRF_INVALID", message: "Your session security token expired. Please try again." }, status: 403 };
 }
 
 async function getAuthenticatedUserResult() { return apiRequest("/auth/me"); }

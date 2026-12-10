@@ -15,6 +15,16 @@ async function comparePassword(password, passwordHash) {
   return bcrypt.compare(password, passwordHash);
 }
 
+// Pre-computed bcrypt hash (cost 12) of a random value. Comparing against it
+// when the account does not exist keeps login timing uniform so the response
+// time cannot be used to discover registered email addresses.
+const DUMMY_PASSWORD_HASH = "$2b$12$DaSH2sn1BEO2pDDJv0G/5O4n/qQ4Gkk.eBGPkSdynyToIXgYxyFrS";
+
+async function verifyPassword(password, passwordHash) {
+  const valid = await bcrypt.compare(password, passwordHash || DUMMY_PASSWORD_HASH);
+  return Boolean(passwordHash) && valid;
+}
+
 function hashOpaqueToken(value) {
   return crypto.createHash("sha256").update(value).digest("hex");
 }
@@ -79,4 +89,4 @@ async function findUserWithPassword(email) {
   return User.findOne({ email, deletedAt: null }).select("+passwordHash +passwordResetTokenHash +emailVerificationTokenHash");
 }
 
-module.exports = { hashPassword, comparePassword, hashOpaqueToken, createSession, revokeSession, revokeAllSessions, revokeOtherSessions, findUserWithPassword, clearSessionCookie };
+module.exports = { DUMMY_PASSWORD_HASH, hashPassword, comparePassword, verifyPassword, hashOpaqueToken, createSession, revokeSession, revokeAllSessions, revokeOtherSessions, findUserWithPassword, clearSessionCookie };

@@ -4,10 +4,11 @@ const mongoose = require("mongoose");
 const User = require("../../models/User");
 const Invite = require("../../models/Invite");
 const { requireDatabase } = require("../config/db");
-const { csrfToken } = require("../middleware/csrf");
+const { csrfToken, setCsrfCookie } = require("../middleware/csrf");
 const { authenticate, publicUser } = require("../middleware/auth");
 const { email, passwordValue, requireString } = require("../middleware/validation");
-const { createSession, findUserWithPassword, hashPassword, comparePassword, hashOpaqueToken, revokeAllSessions, clearSessionCookie } = require("../services/auth");
+const { createSession, findUserWithPassword, hashPassword, verifyPassword, hashOpaqueToken, revokeAllSessions, clearSessionCookie } = require("../services/auth");
+const loginThrottle = require("../services/login-throttle");
 const { recordSecurityEvent } = require("../services/security");
 const { smtpUrl } = require("../config/env");
 
@@ -155,6 +156,7 @@ router.post("/register", authRateLimit, requireDatabase, async (req, res) => {
   }
 
   const session = await createSession({ user, req, res });
+  setCsrfCookie(res);
 
   await recordSecurityEvent({
     user,
@@ -179,18 +181,25 @@ router.post("/register", authRateLimit, requireDatabase, async (req, res) => {
 router.post("/login", authRateLimit, requireDatabase, async (req, res) => {
   const address = email(req.body.email);
   const password = passwordValue(req.body.password);
+  const throttle = loginThrottle.status(address);
+  if (throttle.locked) {
+    res.set("Retry-After", String(Math.ceil(throttle.retryAfterMs / 1000)));
+    return res.status(429).json({ error: { code: "LOGIN_THROTTLED", message: "Too many failed attempts. Please try again later." } });
+  }
   const user = await findUserWithPassword(address);
-  const valid = user ? await comparePassword(password, user.passwordHash) : false;
+  const valid = await verifyPassword(password, user?.passwordHash);
   if (!valid) {
+    loginThrottle.recordFailure(address);
     if (user) await recordSecurityEvent({ user, type: "login_failed", req, metadata: { method: "password" } });
     return res.status(401).json({ error: { code: "LOGIN_INVALID", message: "Email or password is incorrect." } });
   }
   if (user.deletedAt) return res.status(401).json({ error: { code: "ACCOUNT_DELETED", message: "This account is no longer available." } });
   if (user.deactivatedAt) {
-    user.deactivatedAt = null;
-    await user.save();
+    return res.status(403).json({ error: { code: "ACCOUNT_DEACTIVATED", message: "This account is deactivated. Reactivate it to sign in." } });
   }
+  loginThrottle.clearFailures(address);
   const session = await createSession({ user, req, res });
+  setCsrfCookie(res);
   await recordSecurityEvent({ user, type: "login_success", session: session.session, req, metadata: { method: "password" } });
   res.json({ data: { user: publicUser(user), session: { id: session.session._id, expiresAt: session.session.expiresAt } } });
 });
@@ -198,11 +207,22 @@ router.post("/login", authRateLimit, requireDatabase, async (req, res) => {
 router.post("/reactivate", authRateLimit, requireDatabase, async (req, res) => {
   const address = email(req.body.email);
   const password = passwordValue(req.body.password);
+  const throttle = loginThrottle.status(address);
+  if (throttle.locked) {
+    res.set("Retry-After", String(Math.ceil(throttle.retryAfterMs / 1000)));
+    return res.status(429).json({ error: { code: "LOGIN_THROTTLED", message: "Too many failed attempts. Please try again later." } });
+  }
   const user = await findUserWithPassword(address);
-  if (!user || !(await comparePassword(password, user.passwordHash)) || user.deletedAt) return res.status(401).json({ error: { code: "LOGIN_INVALID", message: "Email or password is incorrect." } });
+  const valid = await verifyPassword(password, user?.passwordHash);
+  if (!user || !valid || user.deletedAt) {
+    loginThrottle.recordFailure(address);
+    return res.status(401).json({ error: { code: "LOGIN_INVALID", message: "Email or password is incorrect." } });
+  }
+  loginThrottle.clearFailures(address);
   user.deactivatedAt = null;
   await user.save();
   const session = await createSession({ user, req, res });
+  setCsrfCookie(res);
   await recordSecurityEvent({ user, type: "account_reactivated", session: session.session, req });
   res.json({ data: { user: publicUser(user) } });
 });
@@ -214,6 +234,7 @@ router.post("/logout", requireDatabase, authenticate, async (req, res) => {
   await revokeSession(req.auth.session, "logout", req.app.get("io"));
   await recordSecurityEvent({ user: req.auth.user, type: "session_revoked", session: req.auth.session, req, metadata: { reason: "logout" } });
   clearSessionCookie(res);
+  setCsrfCookie(res);
   res.json({ data: { ok: true } });
 });
 
@@ -221,6 +242,7 @@ router.post("/logout-all", requireDatabase, authenticate, async (req, res) => {
   await revokeAllSessions(req.auth.user._id, "logout_all", req.app.get("io"));
   await recordSecurityEvent({ user: req.auth.user, type: "logout_all", req });
   clearSessionCookie(res);
+  setCsrfCookie(res);
   res.json({ data: { ok: true } });
 });
 
@@ -242,6 +264,7 @@ router.post("/reset-password", authRateLimit, requireDatabase, async (req, res) 
   await user.save();
   await revokeAllSessions(user._id, "password_changed", req.app.get("io"));
   await recordSecurityEvent({ user, type: "password_changed", req });
+  setCsrfCookie(res);
   res.json({ data: { ok: true } });
 });
 
