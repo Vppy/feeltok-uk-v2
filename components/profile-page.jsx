@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
-import { apiErrorMessage, assetUrl, getActivitiesResult, getActivityStatsResult, getFriendsResult, getProfileResult, getUserProfileResult, removeFriend, updateProfileResult, uploadAssetResult } from "../lib/api.ts";
+import { apiErrorMessage, assetUrl, getActivitiesResult, getActivityStatsResult, getFriendsResult, getProfileResult, getUserProfileResult, removeFriend, updateProfileResult, uploadAssetResult } from "../lib/api.js";
 import Avatar from "./avatar.jsx";
-import { connectFeelSocket } from "../lib/socket.ts";
+import { connectFeelSocket } from "../lib/socket.js";
 import {
   Camera,
   Check,

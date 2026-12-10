@@ -1,5 +1,5 @@
 const crypto = require("crypto");
-const { csrfSecret, isProduction } = require("../config/env");
+const { csrfSecret, isProduction, sameSite } = require("../config/env");
 
 const COOKIE = "ft_csrf";
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
@@ -24,7 +24,7 @@ function validToken(value) {
 function setCsrfCookie(res, token = createToken()) {
   res.cookie(COOKIE, token, {
     httpOnly: false,
-    sameSite: isProduction ? "strict" : "lax",
+    sameSite,
     secure: isProduction,
     path: "/"
   });

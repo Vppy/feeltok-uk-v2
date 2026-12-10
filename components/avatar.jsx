@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { assetUrl } from "../lib/api.ts";
+import { assetUrl } from "../lib/api.js";
 
 const h = React.createElement;
 

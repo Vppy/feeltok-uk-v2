@@ -12,7 +12,7 @@ function safeReplyTo(replyTo) {
   return { _id: replyTo._id, sender: replyTo.sender, body: "This message was deleted.", deletedAt: replyTo.deletedAt };
 }
 
-function messagePayload(message, pin = null, readableIds = null) {
+function messagePayload(message, _pin = null, readableIds = null) {
   return {
     id: message._id,
     chat: message.chat,

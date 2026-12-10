@@ -2,11 +2,12 @@ const express = require("express");
 const Chat = require("../../models/Chat");
 const Message = require("../../models/Message");
 const User = require("../../models/User");
+const Friendship = require("../../models/Friendship");
 const { requireDatabase } = require("../config/db");
 const { authenticate } = require("../middleware/auth");
 const { objectId, pagination, requireString, optionalString, validationError, dateValue, plainObject, enumValue } = require("../middleware/validation");
-const { areFriends, canInteract, friendshipBetween, isBlocked } = require("../services/privacy");
-const { createNotification, createNotificationsBatch } = require("../services/notifications");
+const { canInteract, isBlocked } = require("../services/privacy");
+const { createNotificationsBatch } = require("../services/notifications");
 const { blockedPairIds, filterReadBy, hasOnlineSockets, readableReceiptUsers, visiblePresenceForTargets } = require("../services/chat-privacy");
 const { removeUserFromChatRoom, sendChatMessage } = require("../services/chat-messages");
 const { markMessagesRead } = require("../services/read-receipts");
@@ -78,10 +79,6 @@ async function pinnedMessagesPayload(chat, readableIds = null) {
   }).filter(Boolean).sort((a, b) => new Date(b.pinnedAt || 0) - new Date(a.pinnedAt || 0));
 }
 
-function escapeRegExp(value) {
-  return String(value).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
 function conversationCursor(value) {
   try {
     const parsed = JSON.parse(Buffer.from(String(value || ""), "base64url").toString("utf8"));
@@ -134,12 +131,6 @@ async function privateInteractionAllowed(chat, user) {
 
 function chatAccessError(res, code = "INTERACTION_NOT_ALLOWED") {
   return res.status(403).json({ error: { code, message: "This interaction is no longer available." } });
-}
-
-async function hasOtherSocket(io, room, userId) {
-  if (!io) return false;
-  const sockets = await io.in(room).fetchSockets();
-  return sockets.some((socket) => String(socket.data?.user?._id || socket.data?.user?.id) !== String(userId));
 }
 
 async function emitConversationUpdate(io, chat, message, excludedIds = new Set()) {
@@ -729,11 +720,17 @@ router.post("/:id/messages/:messageId/forward", async (req, res) => {
   }
   await emitConversationUpdate(io, targetChat, payload, blockedIds);
   const recipients = await User.find({ _id: { $in: recipientIds }, deletedAt: null });
-  await Promise.allSettled(recipients.map(async (recipient) => {
-    const settings = targetChat.settings.find((row) => String(row.user) === String(recipient._id));
-    if (!activeMute(settings)) return createNotification({ app: req.app, user: recipient, actor: req.auth.user, kind: "message", entityId: targetChat._id, dedupeKey: "message:" + forwarded._id, title: "A message was forwarded", body: req.auth.user.name + " forwarded a message to your conversation." });
-    return null;
-  }));
+  const notificationRecipients = recipients.filter((recipient) => !activeMute(targetChat.settings.find((row) => String(row.user) === String(recipient._id))));
+  await createNotificationsBatch({
+    app: req.app,
+    users: notificationRecipients,
+    actor: req.auth.user,
+    kind: "message",
+    entityId: targetChat._id,
+    dedupeKey: "message:" + forwarded._id,
+    title: "A message was forwarded",
+    body: req.auth.user.name + " forwarded a message to your conversation."
+  });
   res.status(201).json({ data: payload });
 });
 

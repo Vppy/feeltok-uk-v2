@@ -154,24 +154,27 @@ async function* messagesForChats(chatIds, cutoff) {
     cutoff
   );
   let iterationError;
+  let closeError;
   try {
     for await (const message of cursor) yield message;
   } catch (error) {
     iterationError = error;
-    throw error;
   } finally {
     try {
       await cursor.close();
     } catch (error) {
-      if (!iterationError) throw error;
+      closeError = error;
     }
   }
+  if (iterationError) throw iterationError;
+  if (closeError) throw closeError;
 }
 
 async function* messagesForUser(userId, cutoff) {
   const chatCursor = cursorFor(Chat, { participants: userId }, "_id", cutoff, { _id: 1 });
   let batch = [];
   let iterationError;
+  let closeError;
   try {
     for await (const chat of chatCursor) {
       batch.push(chat._id);
@@ -183,20 +186,22 @@ async function* messagesForUser(userId, cutoff) {
     if (batch.length) yield* messagesForChats(batch, cutoff);
   } catch (error) {
     iterationError = error;
-    throw error;
   } finally {
     try {
       await chatCursor.close();
     } catch (error) {
-      if (!iterationError) throw error;
+      closeError = error;
     }
   }
+  if (iterationError) throw iterationError;
+  if (closeError) throw closeError;
 }
 
 async function* streamArray(name, cursor, project) {
   yield `,"${name}":[`;
   let first = true;
   let iterationError;
+  let closeError;
   try {
     for await (const document of cursor) {
       const value = project(document);
@@ -205,15 +210,16 @@ async function* streamArray(name, cursor, project) {
     }
   } catch (error) {
     iterationError = error;
-    throw error;
   } finally {
     try {
       if (typeof cursor.close === "function") await cursor.close();
       else if (typeof cursor.return === "function") await cursor.return();
     } catch (error) {
-      if (!iterationError) throw error;
+      closeError = error;
     }
   }
+  if (iterationError) throw iterationError;
+  if (closeError) throw closeError;
   yield "]";
 }
 

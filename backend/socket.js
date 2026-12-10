@@ -46,10 +46,6 @@ async function authenticateSocket(socket, next) {
   }
 }
 
-function isMember(chat, userId) {
-  return chat?.participants?.some((participant) => String(participant) === String(userId));
-}
-
 function messagePayload(message, readableIds = null) {
   const deleted = Boolean(message.deletedAt);
   const replyTo = message.replyTo?.deletedAt

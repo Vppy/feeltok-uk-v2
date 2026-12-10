@@ -1,9 +1,9 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Activity, Bell, ImagePlus, MessageCircle, RotateCw, Send, Check, UserPlus, X } from "lucide-react";
-import { acknowledgeActivity, apiErrorMessage, reciprocateActivity, assetUrl, getActivitiesResult, getActivityStatsResult, getChatsResult, getDailyMoodResult, getFriendsResult, getNotificationsResult, getProfileResult, getUnreadCountResult, sendFeeling, setDailyMood, skipDailyMood, updateNotification, uploadAttachment } from "../lib/api.ts";
+import { acknowledgeActivity, apiErrorMessage, reciprocateActivity, assetUrl, getActivitiesResult, getActivityStatsResult, getChatsResult, getDailyMoodResult, getFriendsResult, getNotificationsResult, getProfileResult, getUnreadCountResult, sendFeeling, setDailyMood, skipDailyMood, updateNotification, uploadAttachment } from "../lib/api.js";
 import Avatar from "./avatar.jsx";
 import FriendDiscovery from "./friend-discovery.jsx";
-import { connectFeelSocket } from "../lib/socket.ts";
+import { connectFeelSocket } from "../lib/socket.js";
 
 const h = React.createElement;
 const emotions = ["Love", "Gratitude", "Apology", "Appreciation", "Mindfulness", "Thank You"];

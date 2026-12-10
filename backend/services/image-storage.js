@@ -1,6 +1,8 @@
 const mongoose = require("mongoose");
 const sharp = require("sharp");
 const User = require("../../models/User");
+const Activity = require("../../models/Activity");
+const Message = require("../../models/Message");
 
 const BUCKET_NAME = "profileImages";
 const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;

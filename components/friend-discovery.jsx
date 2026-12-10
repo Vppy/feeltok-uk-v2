@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { ArrowRight, Search, UserPlus } from "lucide-react";
-import { apiErrorMessage, getFriendsResult, searchUsersResult, sendFriendRequest } from "../lib/api.ts";
-import { connectFeelSocket } from "../lib/socket.ts";
+import { apiErrorMessage, getFriendsResult, searchUsersResult, sendFriendRequest } from "../lib/api.js";
+import { connectFeelSocket } from "../lib/socket.js";
 import Avatar from "./avatar.jsx";
 
 const h = React.createElement;

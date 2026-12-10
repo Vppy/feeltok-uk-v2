@@ -79,19 +79,18 @@ The repository also contains routes owned by other team members. Those routes ma
 | Authentication | JSON Web Tokens | `jsonwebtoken` 9.0.2 |
 | Authentication | Password and session security | bcrypt 6.0.0, HTTP-only cookies and CSRF tokens |
 | Real-time communication | Socket.IO | Server and browser client 4.8.1 |
-| Frontend preview server | Python | `server.py`, Python 3 standard library |
+| Frontend preview server | Node.js | `server.js`, Node standard library |
 
 ## Prerequisites
 
 Install the following software before starting:
 
 - [Git](https://git-scm.com/downloads).
-- [Node.js 18 or newer](https://nodejs.org/en/download/). npm is included with Node.js.
+- [Node.js 20 or newer](https://nodejs.org/en/download/). npm is included with Node.js.
 - [npm](https://docs.npmjs.com/downloading-and-installing-node-js-and-npm), normally installed with Node.js.
-- [Python 3](https://www.python.org/downloads/).
-- Access to the team's existing [MongoDB Atlas](https://www.mongodb.com/atlas) `Cluster0` and the `FeelTok` database.
+- Access to a MongoDB database (Atlas or local). Each developer should use their own database rather than sharing one cluster and credential set.
 
-Node.js 18 or newer is recommended because the backend test suite uses the built-in `fetch` API. No global React, Express or MongoDB installation is required.
+Node.js 20 or newer is required (`engines.node`); the backend test suite uses the built-in `fetch` API. No global React, Express or MongoDB installation is required.
 
 ## Installation and Setup
 
@@ -143,16 +142,19 @@ Use the shared MongoDB credentials supplied securely by the team. Do not create 
 | `NODE_ENV` | Runtime mode. Use `development` locally and `production` for a deployed backend. | Optional; defaults to `development` |
 | `PORT` | Backend listening port. | Optional; defaults to `4000` |
 | `TRUST_PROXY` | Number of trusted reverse-proxy hops. Keep `0` for direct local development. | Optional; defaults to `0` |
+| `COOKIE_SAME_SITE` | Cookie SameSite policy: `strict`, `lax` or `none`. Use `none` only when the frontend and API are on different sites and both use HTTPS. | Optional; defaults to `strict` in production and `lax` in development |
 | `MONGODB_URI` | Connection string for the shared Atlas `Cluster0` and `FeelTok` database. | Required for authentication, profile data, notifications, sessions, GridFS and other data routes; may be blank for health-only startup |
 | `FRONTEND_ORIGIN` | Comma-separated browser origins allowed by CORS and Socket.IO. | Optional; defaults to `http://localhost:3000` |
 | `JWT_SECRET` | Signs session JWTs. | Required in production and recommended locally; production requires at least 32 characters |
 | `CSRF_SECRET` | Signs CSRF tokens. | Required in production and recommended locally; production requires at least 32 characters |
 | `JWT_EXPIRES_IN` | JWT lifetime such as `30d`. | Optional; defaults from `SESSION_DAYS` |
 | `SESSION_DAYS` | Default session lifetime in days. | Optional; defaults to `30` |
-| `EMAIL_FROM` | Sender identity reserved for email-dependent flows. | Optional until the shared SMTP setup is available |
-| `SMTP_URL` | SMTP service configuration for email-dependent flows. | Optional for startup; required by flows that send email |
+| `EMAIL_FROM` | Sender name/address for password reset and email verification messages. | Optional; defaults to `FeelTok <no-reply@feeltok.local>` |
+| `SMTP_URL` | SMTP connection URL used by Nodemailer. | Optional for startup; required for password reset and email-change verification |
 
 For local development, the default `FRONTEND_ORIGIN` and `PORT` match the commands below. Restart the backend after changing `.env`.
+
+**Deployment topology (SameSite and TRUST_PROXY):** session and CSRF cookies use `SameSite=Strict` in production. Serve the frontend and API from the same site (for example `app.example.com` and `api.example.com` under a shared parent domain, or both behind one reverse proxy) so the browser sends the cookies. If a proxy terminates TLS, set `TRUST_PROXY` to the number of trusted hops (usually `1`) so client IPs and rate-limit buckets stay correct. Do not set it to `true` unless every proxy hop is trusted.
 
 ### Step 4 — Configure MongoDB Atlas
 
@@ -194,16 +196,16 @@ Open a second terminal in the project root and run the repository's MIME-aware p
 macOS or Linux:
 
 ```sh
-python3 server.py 3000
+npm run start:frontend
 ```
 
 Windows:
 
 ```powershell
-py -3 server.py 3000
+npm run start:frontend
 ```
 
-`server.py` must be used because the frontend loads `.jsx` and `.ts` browser modules directly and needs JavaScript MIME types. It also serves the client-side routes such as `/profile`, `/notifications` and `/settings` through the application shell. A generic static server may return the wrong MIME type or a directory/404 response.
+`server.js` must be used because the frontend loads `.jsx` and `.ts` browser modules directly and needs JavaScript MIME types. It also serves the client-side routes such as `/profile`, `/notifications` and `/settings` through the application shell. A generic static server may return the wrong MIME type or a directory/404 response.
 
 ### Step 7 — Open FeelTok
 
@@ -232,10 +234,10 @@ npm run start:backend
 Frontend terminal:
 
 ```sh
-python3 server.py 3000
+npm run start:frontend
 ```
 
-Then open [http://localhost:3000](http://localhost:3000). On Windows, use `py -3 server.py 3000` in the frontend terminal.
+Then open [http://localhost:3000](http://localhost:3000).
 
 ## Project Structure
 
@@ -243,7 +245,7 @@ Then open [http://localhost:3000](http://localhost:3000). On Windows, use `py -3
 feeltok-uk-v2/
 ├── app.jsx                         # Browser React application and route shell
 ├── index.html                      # Root HTML shell and import map
-├── server.py                       # MIME-aware Python frontend server
+├── server.js                       # MIME-aware Node frontend server
 ├── package.json                    # npm scripts and backend dependencies
 ├── package-lock.json               # Reproducible dependency lockfile
 ├── .env.example                    # Safe configuration template
@@ -324,11 +326,11 @@ curl -i http://localhost:4000/readyz
 
 | Problem | Possible cause | Solution |
 | --- | --- | --- |
-| White blank screen | The frontend was opened as a file, served with the wrong MIME type, or a JavaScript module failed to load. | Start `python3 server.py 3000`, open `http://localhost:3000`, and inspect the browser console and Network panel for the first failed module or API request. |
-| Application does not load | One or both local servers are not running, or the URL/port is wrong. | Keep `npm run start:backend` and `python3 server.py 3000` running in separate terminals, then refresh `http://localhost:3000`. |
+| White blank screen | The frontend was opened as a file, served with the wrong MIME type, or a JavaScript module failed to load. | Start `npm run start:frontend`, open `http://localhost:3000`, and inspect the browser console and Network panel for the first failed module or API request. |
+| Application does not load | One or both local servers are not running, or the URL/port is wrong. | Keep `npm run start:backend` and `npm run start:frontend` running in separate terminals, then refresh `http://localhost:3000`. |
 | Missing dependencies | `node_modules` has not been installed or is incomplete. | Run `npm ci` from the repository root. |
-| Incorrect frontend startup command | A generic server does not understand the repository's module MIME types or client routes. | Use `python3 server.py 3000` or `py -3 server.py 3000` on Windows. |
-| JSX or TypeScript MIME error | `.jsx` or `.ts` was served as `text/plain` or another non-JavaScript type. | Stop the generic server and use the repository's `server.py`. |
+| Incorrect frontend startup command | A generic server does not understand the repository's module MIME types or client routes. | Use `npm run start:frontend`. |
+| JSX or TypeScript MIME error | `.jsx` or `.ts` was served as `text/plain` or another non-JavaScript type. | Stop the generic server and use the repository's `server.js`. |
 | Missing environment variables | `.env` was not created, contains placeholders, or the backend was not restarted after editing it. | Copy `.env.example` to `.env`, fill the required values, then restart the backend. |
 | MongoDB connection failure | The URI, credentials, database name or network access is incorrect. | Check `MONGODB_URI`, use the shared `FeelTok` database, confirm the Atlas user, and check `/readyz`. Never put credentials in source code. |
 | MongoDB Atlas IP authorisation | The current public IP is not allowed by Atlas Network Access. | Add the machine's current public IP to the existing `Cluster0` Network Access list, wait for the rule to apply, then restart and retry. |
@@ -376,5 +378,6 @@ Current page assignments:
 - Helmet, CORS restrictions and ownership checks protect browser/API boundaries.
 - Profile and cover image uploads are type-checked, dimension-limited and processed with Sharp before storage in MongoDB GridFS.
 - Privacy, blocking, friendship and resource-ownership rules are enforced by the backend rather than only by the frontend.
-- Email verification, password reset, email changes and other email-dependent functionality depend on the shared SMTP configuration. Any flow not yet connected remains unavailable until the teammate-managed setup is available.
+- Password reset and email-change verification links are single-use and expire (one hour and 24 hours respectively). They require `SMTP_URL`; without it the API returns `EMAIL_SERVICE_UNAVAILABLE` instead of pretending the message was sent.
+- Deactivated accounts must explicitly reactivate with their password; signing in no longer silently re-enables them.
 - The backend can start without MongoDB for health checks and no-Mongo tests, but authenticated account and data functionality is not available until Atlas connectivity is ready.

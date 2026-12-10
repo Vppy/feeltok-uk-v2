@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Bookmark, BookmarkCheck, Check, Heart, ImagePlus, MoreHorizontal, Plus, RotateCw, Search, Send, Trash2, UserRound, X } from "lucide-react";
-import { acknowledgeActivity, apiErrorMessage, assetUrl, createChat, deleteActivity, getActivitiesResult, getChatsResult, getFriendsResult, getProfileResult, getUserProfileResult, sendFeeling, toggleActivitySaved, updateActivity, uploadAttachment } from "../lib/api.ts";
-import { connectFeelSocket } from "../lib/socket.ts";
+import { acknowledgeActivity, apiErrorMessage, assetUrl, createChat, deleteActivity, getActivitiesResult, getChatsResult, getFriendsResult, getProfileResult, getUserProfileResult, sendFeeling, toggleActivitySaved, updateActivity, uploadAttachment } from "../lib/api.js";
+import { connectFeelSocket } from "../lib/socket.js";
 import Avatar from "./avatar.jsx";
 import FriendDiscovery from "./friend-discovery.jsx";
 

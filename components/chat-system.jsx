@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Archive, ArrowLeft, Ban, Check, CheckCheck, Clock3, Forward, ImagePlus, Info, LogOut, MessageCircle, MoreHorizontal, Pencil, Pin, Plus, Reply, RotateCw, Search, Send, Smile, Trash2, UserMinus, UserPlus, UserRound, Users, VolumeX, X } from "lucide-react";
-import { apiErrorMessage, assetUrl, blockUser, createChat, deleteChatMessage, forwardChatMessage, getChatMessages, getChatsResult, getFriendsResult, getProfileResult, getUserProfileResult, leaveChat, markChatRead, pinChatMessage, reactToChatMessage, removeFriend, sendChatMessage, sendFriendRequest, unblockUser, unpinChatMessage, updateChatMessage, updateChatSettings, uploadAttachment } from "../lib/api.ts";
-import { connectFeelSocket } from "../lib/socket.ts";
+import { apiErrorMessage, assetUrl, blockUser, createChat, deleteChatMessage, forwardChatMessage, getChatMessages, getChatsResult, getFriendsResult, getProfileResult, getUserProfileResult, leaveChat, markChatRead, pinChatMessage, reactToChatMessage, removeFriend, sendChatMessage, sendFriendRequest, unblockUser, unpinChatMessage, updateChatMessage, updateChatSettings, uploadAttachment } from "../lib/api.js";
+import { connectFeelSocket } from "../lib/socket.js";
 import Avatar from "./avatar.jsx";
 import FriendDiscovery from "./friend-discovery.jsx";
 const h = React.createElement;

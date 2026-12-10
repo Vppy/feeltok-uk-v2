@@ -4,13 +4,19 @@
   "private": true,
   "description": "FeelTok UK v2 frontend preview and shared backend foundation",
   "type": "commonjs",
+  "engines": {
+    "node": ">=20.0.0"
+  },
   "scripts": {
     "start": "node backend/server.js",
+    "start:frontend": "node server.js",
     "dev": "node --watch backend/server.js",
     "start:backend": "node backend/server.js",
     "dev:backend": "node --watch backend/server.js",
     "test": "npm run test:backend",
-    "test:backend": "node --test backend/test/*.test.js"
+    "test:backend": "node --test backend/test/*.test.js",
+    "lint": "eslint backend models server.js",
+    "format": "prettier --write backend models server.js eslint.config.js"
   },
   "dependencies": {
     "bcrypt": "^6.0.0",
@@ -22,11 +28,16 @@
     "express-rate-limit": "^8.1.0",
     "helmet": "^8.1.0",
     "jsonwebtoken": "^9.0.2",
-    "mongoose": "^8.18.0",
+    "mongoose": "^9.13.4",
     "multer": "^2.0.2",
-    "nodemailer": "^7.0.13",
+    "nodemailer": "^10.6.6",
     "qrcode": "^1.5.4",
     "sharp": "^0.35.5",
     "socket.io": "^4.8.1"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.39.5",
+    "eslint": "^9.39.5",
+    "prettier": "^3.10.2"
   }
 }

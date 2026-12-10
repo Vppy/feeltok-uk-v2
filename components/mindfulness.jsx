@@ -1,7 +1,7 @@
 import { jsxDEV } from "react/jsx-dev-runtime";
 import React, { useEffect, useState } from "react";
 import { Check, ChevronRight, Clock, Pause, Play, SkipForward, Sparkles, Wind, X, ArrowRight } from "lucide-react";
-import { abandonMindfulnessSession, apiErrorMessage, completeMindfulnessSession, getMindfulnessSessionsResult, startMindfulnessSession } from "../lib/api.ts";
+import { abandonMindfulnessSession, apiErrorMessage, completeMindfulnessSession, getMindfulnessSessionsResult, startMindfulnessSession } from "../lib/api.js";
 const acts = [["Breathing", 3, "Gentle", ["Settle in.", "Breathe in slowly through your nose.", "Exhale softly and let your shoulders fall."]], ["Gratitude Pause", 4, "Gentle", ["Notice one thing supporting you.", "Let yourself appreciate it.", "Carry that warmth into your next moment."]], ["Body Scan", 8, "Steady", ["Bring awareness to your feet.", "Travel upward, softening as you go.", "Rest in the feeling of your whole body."]], ["Intention Setting", 3, "Gentle", ["Take one easy breath.", "Ask what matters most today.", "Choose a small intention to carry."]], ["Reflective Journaling", 5, "Gentle", ["Take a moment to arrive.", "Write whatever feels true.", "Close with one kind thought for yourself."]]];
 const clean = (s) => String(s).replace(/[<>]/g, "").slice(0, 1e3);
 function streakDays(list) {

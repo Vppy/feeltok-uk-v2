@@ -12,6 +12,9 @@ const isAutomatedTest = nodeEnv === "test" || process.argv.includes("--test");
 const configuredTrustProxy = process.env.TRUST_PROXY;
 const trustProxy = configuredTrustProxy === "true" ? 1 : configuredTrustProxy === "false" || !configuredTrustProxy ? 0 : Number(configuredTrustProxy);
 const sessionDays = Math.max(1, Number(process.env.SESSION_DAYS || 30) || 30);
+const sameSite = ["strict", "lax", "none"].includes(String(process.env.COOKIE_SAME_SITE || "").toLowerCase())
+  ? String(process.env.COOKIE_SAME_SITE).toLowerCase()
+  : isProduction ? "strict" : "lax";
 const frontendOrigins = (process.env.FRONTEND_ORIGIN || "http://localhost:3000")
   .split(",")
   .map((value) => value.trim().replace(/\/+$/, ""))
@@ -43,6 +46,7 @@ module.exports = {
   frontendOrigins,
   jwtSecret,
   csrfSecret,
+  sameSite,
   jwtExpiresIn: process.env.JWT_EXPIRES_IN || sessionDays + "d",
   sessionDays,
   emailFrom: process.env.EMAIL_FROM || "",

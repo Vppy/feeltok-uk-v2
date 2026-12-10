@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { apiErrorMessage, apiRequest, bulkNotifications, clearNotifications, getNotifications, getNotificationsResult, getProfileResult, getUnreadCount, muteNotifications, restoreNotification, unmuteNotifications, updateNotification } from "../lib/api.ts";
+import { apiErrorMessage, apiRequest, bulkNotifications, clearNotifications, getNotifications, getNotificationsResult, getProfileResult, getUnreadCount, muteNotifications, restoreNotification, unmuteNotifications, updateNotification } from "../lib/api.js";
 import Avatar from "./avatar.jsx";
-import { connectFeelSocket } from "../lib/socket.ts";
+import { connectFeelSocket } from "../lib/socket.js";
 import {
   Bell,
   Check,

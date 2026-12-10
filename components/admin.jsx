@@ -10,7 +10,7 @@ import {
   Users,
   Wind,
 } from "lucide-react";
-import { getAdminActivities, getAdminOverview, getUser } from "../lib/api.ts";
+import { getAdminActivities, getAdminOverview, getUser } from "../lib/api.js";
 import { ActivityChart, EmotionChart, InviteFunnel, TopEmotions } from "./charts/Charts.jsx";
 
 const e = React.createElement;

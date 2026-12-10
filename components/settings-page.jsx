@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { apiErrorMessage, apiRequest, blockUser, changePassword, deactivateAccount, deleteAccount, exportData, getAuthenticatedUserResult, getBlockedUsersResult, getFriendsResult, getSecurityEventsResult, getSessionsResult, logoutAll, muteNotifications, unblockUser, unmuteNotifications, updateDnd, updateNotificationPreferences, updatePrivacy } from "../lib/api.ts";
+import { apiErrorMessage, apiRequest, blockUser, changePassword, deactivateAccount, deleteAccount, exportData, getAuthenticatedUserResult, getBlockedUsersResult, getFriendsResult, getSecurityEventsResult, getSessionsResult, logoutAll, muteNotifications, unblockUser, unmuteNotifications, updateDnd, updateNotificationPreferences, updatePrivacy } from "../lib/api.js";
 import Avatar from "./avatar.jsx";
 import {
   AlertTriangle,
