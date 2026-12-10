@@ -286,6 +286,13 @@ router.post("/me/blocked/:id", async (req, res) => {
   const target = await User.findOne({ _id: id, deletedAt: null });
   if (!target) return res.status(404).json({ error: { code: "USER_NOT_FOUND", message: "User not found." } });
   await User.findByIdAndUpdate(req.auth.user._id, { $addToSet: { blockedUsers: id } });
+  // Blocking ends an accepted friendship; the friend list hides blocked users.
+  const friendship = await Friendship.findOneAndUpdate(
+    { status: "accepted", $or: [{ userA: req.auth.user._id, userB: id }, { userA: id, userB: req.auth.user._id }] },
+    { $set: { status: "removed", respondedAt: new Date() }, $inc: { requestVersion: 1 } },
+    { new: true, runValidators: true }
+  );
+  if (friendship) emitFriendshipUpdated(req.app, friendship, "friendship-removed");
   res.json({ data: { user: safeProfile(target) } });
 });
 
@@ -337,7 +344,7 @@ router.delete("/me", sensitiveRateLimit, async (req, res) => {
 router.get("/me/friends", async (req, res) => {
   const search = String(req.query.search || "").trim();
   const friendships = await Friendship.find({ $or: [{ userA: req.auth.user._id }, { userB: req.auth.user._id }], status: "accepted" }).populate("userA userB", "name story avatarUrl coverUrl favoriteEmotion status").lean();
-  const users = friendships.map((friendship) => String(friendship.userA._id) === String(req.auth.user._id) ? friendship.userB : friendship.userA).filter(Boolean).filter((user) => !search || user.name.toLowerCase().includes(search.toLowerCase()));
+  const users = friendships.map((friendship) => String(friendship.userA._id) === String(req.auth.user._id) ? friendship.userB : friendship.userA).filter(Boolean).filter((user) => !isBlocked(req.auth.user, user._id)).filter((user) => !search || user.name.toLowerCase().includes(search.toLowerCase()));
   res.json({ data: { friends: users.map(safeProfile) } });
 });
 

@@ -22,7 +22,9 @@ const ChatSchema = new mongoose.Schema({
     archived: { type: Boolean, default: false },
     muted: { type: Boolean, default: false },
     mutedUntil: { type: Date, default: null },
-    muteLabel: { type: String, enum: ["8h", "1w", "always", null], default: null }
+    // "always" is accepted for backwards compatibility but new writes use
+    // "forever" so chat and account-level mute labels match.
+    muteLabel: { type: String, enum: ["8h", "1w", "forever", "always", null], default: null }
   }]
 }, { timestamps: true, autoIndex: false });
 

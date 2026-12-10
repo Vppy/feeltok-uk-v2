@@ -5,7 +5,7 @@ const Session = require("../models/Session");
 const User = require("../models/User");
 const Chat = require("../models/Chat");
 const Message = require("../models/Message");
-const { filterReadBy, readableReceiptUsers, broadcastPresence, sendPresenceSnapshot, touchLastSeen } = require("./services/chat-privacy");
+const { blockedPairIds, filterReadBy, readableReceiptUsers, broadcastPresence, sendPresenceSnapshot, touchLastSeen } = require("./services/chat-privacy");
 const { sendChatMessage } = require("./services/chat-messages");
 const { markMessagesRead } = require("./services/read-receipts");
 const { sessionRoom, socketSessionValid } = require("./services/socket-sessions");
@@ -162,7 +162,9 @@ function attachSocket(io, app) {
         const payload = validateTypingPayload(input);
         const chat = await Chat.findOne({ _id: payload.chatId, participants: user._id });
         if (chat && await privateInteractionAllowed(chat, user)) {
-          socket.to("chat:" + chat._id).emit("typing", { chatId: chat._id, userId: user._id, typing: payload.typing });
+          let target = socket.to("chat:" + chat._id);
+          for (const blockedId of await blockedPairIds(user._id, chat.participants)) target = target.except("user:" + blockedId);
+          target.emit("typing", { chatId: chat._id, userId: user._id, typing: payload.typing });
           return callback({ ok: true });
         }
         callback({ error: "CHAT_NOT_FOUND" });
@@ -206,7 +208,11 @@ function attachSocket(io, app) {
         const chat = await Chat.findOne({ _id: payload.chatId, participants: user._id });
         if (chat && await privateInteractionAllowed(chat, user)) {
           const updatedIds = await markMessagesRead({ chatId: chat._id, userId: user._id, messageIds: payload.messageIds });
-          if (exposeReceipt && updatedIds.length) socket.to("chat:" + chat._id).emit("message:read", { chat: chat._id, userId: user._id, messageIds: updatedIds });
+          if (exposeReceipt && updatedIds.length) {
+            let target = socket.to("chat:" + chat._id);
+            for (const blockedId of await blockedPairIds(user._id, chat.participants)) target = target.except("user:" + blockedId);
+            target.emit("message:read", { chat: chat._id, userId: user._id, messageIds: updatedIds });
+          }
           return callback({ ok: true, messageIds: updatedIds });
         }
         callback({ error: "CHAT_NOT_FOUND" });

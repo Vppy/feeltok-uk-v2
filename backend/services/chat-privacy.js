@@ -103,6 +103,21 @@ async function visiblePresenceForTargets(io, viewer, targets = []) {
   });
 }
 
+async function blockedPairIds(viewerId, candidateIds) {
+  const ids = [...new Set((candidateIds || []).map(userId).filter(Boolean))].filter((id) => id !== String(viewerId));
+  if (!ids.length) return new Set();
+  const [viewer, candidates] = await Promise.all([
+    User.findById(viewerId).select("blockedUsers").lean(),
+    User.find({ _id: { $in: ids } }).select("blockedUsers").lean()
+  ]);
+  const mine = new Set((viewer?.blockedUsers || []).map((id) => String(id)));
+  return new Set(
+    candidates
+      .filter((candidate) => mine.has(String(candidate._id)) || (candidate.blockedUsers || []).some((id) => String(id) === String(viewerId)))
+      .map((candidate) => String(candidate._id))
+  );
+}
+
 async function visiblePresence(io, viewerId, target) {
   let viewer = viewerId && typeof viewerId === "object" && viewerId._id ? viewerId : null;
   if (!viewer) viewer = await User.findById(viewerId).select("_id blockedUsers").lean();
@@ -165,4 +180,4 @@ async function broadcastReadReceiptPreference(io, id, enabled) {
   }
 }
 
-module.exports = { userId, readableReceiptUsers, filterReadBy, visiblePresence, visiblePresenceForTargets,hasOnlineSockets,broadcastPresence, sendPresenceSnapshot, touchLastSeen, broadcastReadReceiptPreference };
+module.exports = { userId, readableReceiptUsers, filterReadBy, blockedPairIds, visiblePresence, visiblePresenceForTargets, hasOnlineSocket, hasOnlineSockets, broadcastPresence, sendPresenceSnapshot, touchLastSeen, broadcastReadReceiptPreference };

@@ -1,11 +1,10 @@
 const express = require("express");
 const Activity = require("../../models/Activity");
-const Notification = require("../../models/Notification");
 const User = require("../../models/User");
 const { requireDatabase } = require("../config/db");
 const { authenticate } = require("../middleware/auth");
 const { objectId, pagination, requireString, enumValue, dateValue } = require("../middleware/validation");
-const { areFriends, canInteract, isBlocked } = require("../services/privacy");
+const { canInteract, isBlocked } = require("../services/privacy");
 const { createNotification } = require("../services/notifications");
 const { assertOwnedAttachment } = require("../services/image-storage");
 const { getActivityStats, recalculateEmotionIndex } = require("../services/activity-stats");
@@ -65,10 +64,6 @@ async function emitActivityEvent(req, event, item) {
   for (const userId of userIds) io.to("user:" + userId).emit(event, payload(populated, userId));
 }
 
-function activityParticipants(item) {
-  return [...new Set([String(item.sender?._id || item.sender), String(item.recipient?._id || item.recipient)])];
-}
-
 router.use(requireDatabase, authenticate);
 
 router.get("/stats", async (req, res) => {
@@ -121,7 +116,6 @@ router.post("/", async (req, res) => {
   const recipientId = objectId(req.body.recipientId || req.body.recipient, "Recipient id");
   const recipient = await User.findOne({ _id: recipientId, deletedAt: null });
   if (!recipient) return res.status(404).json({ error: { code: "RECIPIENT_NOT_FOUND", message: "Recipient not found." } });
-  if (!(await areFriends(req.auth.user._id, recipient._id))) return res.status(403).json({ error: { code: "RECIPIENT_NOT_ELIGIBLE", message: "Feelings can only be sent to accepted friends." } });
   if (!(await canInteract(req.auth.user, recipient, "whoCanSendFeelings"))) return res.status(403).json({ error: { code: "FEELING_NOT_ALLOWED", message: "This person is not accepting feelings from you." } });
   const clientId = req.body.clientId === undefined ? undefined : requireString(req.body.clientId, "Client id", { max: 100 });
   if (clientId) {
@@ -175,6 +169,19 @@ router.patch("/:id", async (req, res) => {
   item.editedAt = new Date();
   await item.save();
   const populated = await Activity.findById(item._id).populate("sender recipient", "name avatarUrl");
+  const recipient = await User.findOne({ _id: item.recipient, deletedAt: null, deactivatedAt: null }).select("blockedUsers notificationPreferences");
+  if (recipient) {
+    await createNotification({
+      app: req.app,
+      user: recipient,
+      actor: req.auth.user,
+      kind: "activity",
+      entityId: item._id,
+      dedupeKey: "activity-edited:" + item._id + ":" + item.editedAt.getTime(),
+      title: "A feeling was edited",
+      body: req.auth.user.name + " edited a feeling sent to you."
+    });
+  }
   await emitActivityEvent(req, "activity:updated", populated);
   res.json({ data: payload(populated, req.auth.user._id) });
 });
@@ -182,13 +189,27 @@ router.patch("/:id", async (req, res) => {
 router.delete("/:id", async (req, res) => {
   const item = await Activity.findOne({ _id: objectId(req.params.id), sender: req.auth.user._id }).populate("sender recipient", "name avatarUrl");
   if (!item) return res.status(404).json({ error: { code: "ACTIVITY_NOT_FOUND", message: "Feeling not found." } });
-  await Activity.deleteOne({ _id: item._id });
+  if (item.deletedAt) return res.json({ data: { id: item._id, deleted: true } });
+  // Soft-delete so the recipient keeps a tombstone instead of their copy
+  // silently vanishing, and notify them that the feeling was withdrawn.
+  item.deletedAt = new Date();
+  item.emotion = ACTIVITY_TOMBSTONE_EMOTION;
+  await item.save();
   await Promise.all([recalculateEmotionIndex(item.sender?._id || item.sender), recalculateEmotionIndex(item.recipient?._id || item.recipient)]);
-  const relatedNotifications = await Notification.find({ entityId: item._id, kind: { $in: ["activity", "acknowledgement", "reaction"] } }).select("_id user").lean();
-  await Notification.deleteMany({ entityId: item._id, kind: { $in: ["activity", "acknowledgement", "reaction"] } });
-  const io = req.app.get("io");
-  for (const userId of activityParticipants(item)) io?.to("user:" + userId).emit("activity:deleted", { id: item._id, activityId: item._id });
-  for (const notification of relatedNotifications) io?.to("user:" + notification.user).emit("notification:deleted", { id: notification._id, entityId: item._id });
+  const recipient = await User.findOne({ _id: item.recipient?._id || item.recipient, deletedAt: null, deactivatedAt: null }).select("blockedUsers notificationPreferences");
+  if (recipient && String(recipient._id) !== String(req.auth.user._id)) {
+    await createNotification({
+      app: req.app,
+      user: recipient,
+      actor: req.auth.user,
+      kind: "activity",
+      entityId: item._id,
+      dedupeKey: "activity-deleted:" + item._id,
+      title: "A feeling was removed",
+      body: req.auth.user.name + " removed a feeling sent to you."
+    });
+  }
+  await emitActivityEvent(req, "activity:updated", item);
   res.json({ data: { id: item._id, deleted: true } });
 });
 

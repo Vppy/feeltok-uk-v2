@@ -3,7 +3,7 @@ const User = require("../../models/User");
 const { objectId, requireString } = require("../middleware/validation");
 const { createNotificationsBatch } = require("./notifications");
 const { assertOwnedAttachment } = require("./image-storage");
-const { filterReadBy, readableReceiptUsers } = require("./chat-privacy");
+const { blockedPairIds, filterReadBy, hasOnlineSockets, readableReceiptUsers } = require("./chat-privacy");
 
 const EMOTION_KEYS = { love: "Love", gratitude: "Gratitude", apology: "Apology", appreciation: "Appreciation", mindfulness: "Mindfulness", thanks: "Thank You" };
 
@@ -43,14 +43,7 @@ function activeMute(settings, now = new Date()) {
   return !settings.mutedUntil || new Date(settings.mutedUntil) > now;
 }
 
-async function hasOtherSocket(io, room, userId) {
-  if (!io) return false;
-  const sockets = await io.in(room).fetchSockets();
-  return sockets.some((socket) => String(socket.data?.user?._id || socket.data?.user?.id) !== String(userId));
-}
-
-
-async function emitConversationUpdate(io, chat, message) {
+async function emitConversationUpdate(io, chat, message, excludedIds = new Set()) {
   if (!io || !chat?.participants?.length || !message) return;
 
   const readableIds = await readableReceiptUsers(chat.participants);
@@ -108,6 +101,7 @@ async function emitConversationUpdate(io, chat, message) {
 
   for (const userId of participantIds) {
     const id = String(userId);
+    if (excludedIds.has(id)) continue;
 
     io.to("user:" + id).emit("conversation:updated", {
       chat: chat._id,
@@ -166,7 +160,13 @@ async function sendChatMessage({ chat, user, input = {}, io, app }) {
     throw error;
   }
 
-  if (await hasOtherSocket(io, "chat:" + chat._id, user._id)) {
+  const blockedIds = await blockedPairIds(user._id, chat.participants);
+  const recipientIds = chat.participants
+    .map((participant) => String(participant?._id || participant))
+    .filter((id) => id !== String(user._id) && !blockedIds.has(id));
+  // "Delivered" means a recipient has an active connection anywhere, not that
+  // somebody happened to have this conversation open.
+  if (recipientIds.length && (await hasOnlineSockets(io, recipientIds)).size > 0) {
     message.deliveredAt = new Date();
     await message.save();
   }
@@ -175,11 +175,15 @@ async function sendChatMessage({ chat, user, input = {}, io, app }) {
 
   const populated = await populateMessage(Message.findById(message._id));
   const payload = messagePayload(populated, null, readableIds);
-  io?.to("chat:" + chat._id).emit("message:new", payload);
-  await emitConversationUpdate(io, chat, payload);
+  if (io) {
+    let broadcast = io.to("chat:" + chat._id);
+    for (const blockedId of blockedIds) broadcast = broadcast.except("user:" + blockedId);
+    broadcast.emit("message:new", payload);
+  }
+  await emitConversationUpdate(io, chat, payload, blockedIds);
 
   const recipients = await User.find({
-    _id: { $in: chat.participants, $ne: user._id },
+    _id: { $in: recipientIds },
     deletedAt: null
   });
   const notificationRecipients = recipients.filter((recipient) => {

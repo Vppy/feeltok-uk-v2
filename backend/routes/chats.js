@@ -7,7 +7,7 @@ const { authenticate } = require("../middleware/auth");
 const { objectId, pagination, requireString, optionalString, validationError, dateValue, plainObject, enumValue } = require("../middleware/validation");
 const { areFriends, canInteract, friendshipBetween, isBlocked } = require("../services/privacy");
 const { createNotification, createNotificationsBatch } = require("../services/notifications");
-const { filterReadBy, readableReceiptUsers, visiblePresenceForTargets } = require("../services/chat-privacy");
+const { blockedPairIds, filterReadBy, hasOnlineSockets, readableReceiptUsers, visiblePresenceForTargets } = require("../services/chat-privacy");
 const { removeUserFromChatRoom, sendChatMessage } = require("../services/chat-messages");
 const { markMessagesRead } = require("../services/read-receipts");
 const { getMutualFriendsByTarget } = require("../services/friendships");
@@ -104,7 +104,7 @@ function settingsPayload(settings) {
     archived: Boolean(settings?.archived),
     muted,
     mutedUntil: muted ? settings?.mutedUntil || null : null,
-    muteLabel: muted ? settings?.muteLabel || "always" : null
+    muteLabel: muted ? (settings?.muteLabel === "always" ? "forever" : settings?.muteLabel || "forever") : null
   };
 }
 
@@ -142,7 +142,7 @@ async function hasOtherSocket(io, room, userId) {
   return sockets.some((socket) => String(socket.data?.user?._id || socket.data?.user?.id) !== String(userId));
 }
 
-async function emitConversationUpdate(io, chat, message) {
+async function emitConversationUpdate(io, chat, message, excludedIds = new Set()) {
   if (!io || !chat?.participants?.length || !message) return;
   const readableIds = await readableReceiptUsers(chat.participants);
   const latestMessage = await Message.findOne({ chat: chat._id }).sort({ createdAt: -1, _id: -1 }).populate("sender", "name avatarUrl").populate({ path: "replyTo", select: "body sender deletedAt", populate: { path: "sender", select: "name avatarUrl" } }).lean();
@@ -165,7 +165,7 @@ async function emitConversationUpdate(io, chat, message) {
     { $group: { _id: "$unreadFor", count: { $sum: 1 } } }
   ]);
   const unreadByUser = new Map(unreadRows.map((row) => [String(row._id), row.count]));
-  const updates = participantIds.map((userId) => ({ userId: String(userId), unreadCount: unreadByUser.get(String(userId)) || 0 }));
+  const updates = participantIds.map((userId) => ({ userId: String(userId), unreadCount: unreadByUser.get(String(userId)) || 0 })).filter((update) => !excludedIds.has(update.userId));
   for (const update of updates) {
     io.to("user:" + update.userId).emit("conversation:updated", {
       chat: chat._id,
@@ -306,13 +306,17 @@ router.get("/", async (req, res) => {
       other && friendshipByOther.get(String(other._id)),
       other && (mutualFriendsByTarget.get(String(other._id)) || []).length > 0
     );
-    chat.participants = await Promise.all(chat.participants.map(async (person) => ({
-      _id: person._id,
-      name: person.name,
-      avatarUrl: person.avatarUrl,
-      status: person.status,
-      presence: presenceById.get(String(person._id)) || { online: false, lastSeenAt: null }
-    })));
+    chat.participants = chat.participants.map((person) => {
+      const isSelf = String(person._id) === String(req.auth.user._id);
+      const hideProfile = Boolean(chat.group) && !isSelf && person.privacy?.profileVisibility === "private";
+      return {
+        _id: person._id,
+        name: hideProfile ? "Private member" : person.name,
+        avatarUrl: hideProfile ? null : person.avatarUrl,
+        status: hideProfile ? null : person.status,
+        presence: presenceById.get(String(person._id)) || { online: false, lastSeenAt: null }
+      };
+    });
     delete chat.settings;
   }));
   const last = chats[chats.length - 1];
@@ -514,7 +518,7 @@ router.patch("/:id/settings", async (req, res) => {
   if (!chat || !participant(chat, req.auth.user._id)) return res.status(404).json({ error: { code: "CHAT_NOT_FOUND", message: "Chat not found." } });
   const body = plainObject(req.body || {}, "Conversation settings");
   const allowed = ["pinned", "archived", "muted"];
-  const muteDurations = ["8h", "1w", "always"];
+  const muteDurations = ["8h", "1w", "forever", "always"];
   const keys = Object.keys(body);
   if (!keys.length || keys.some((key) => key !== "muteDuration" && !allowed.includes(key))) throw validationError("Set one or more valid conversation settings.");
   if (body.muteDuration !== undefined && (!muteDurations.includes(body.muteDuration) || body.muted !== true)) throw validationError("Mute duration is invalid.");
@@ -524,8 +528,8 @@ router.patch("/:id/settings", async (req, res) => {
   for (const key of allowed) if (body[key] !== undefined) settings[key] = body[key];
   if (body.muted === false) { settings.mutedUntil = null; settings.muteLabel = null; }
   if (body.muted === true) {
-    const duration = body.muteDuration || settings.muteLabel || "always";
-    settings.muteLabel = duration;
+    const duration = body.muteDuration || settings.muteLabel || "forever";
+    settings.muteLabel = duration === "always" ? "forever" : duration;
     settings.mutedUntil = duration === "8h" ? new Date(Date.now() + 8 * 60 * 60 * 1000) : duration === "1w" ? new Date(Date.now() + 7 * 24 * 60 * 60 * 1000) : null;
   }
   await chat.save();
@@ -538,6 +542,10 @@ router.get("/:id/messages", async (req, res) => {
   if (!(await privateInteractionAllowed(chat, req.auth.user))) return chatAccessError(res);
   const { limit, cursor } = pagination(req.query);
   const query = { chat: chat._id };
+  if (chat.group) {
+    const blockedIds = await blockedPairIds(req.auth.user._id, chat.participants);
+    if (blockedIds.size) query.sender = { $nin: [...blockedIds].map((id) => objectId(id, "User id")) };
+  }
   if (cursor) query.createdAt = { $lt: dateValue(cursor, "Cursor") };
   if (req.query.search) {
   const search = String(req.query.search).trim().slice(0, 80);
@@ -706,13 +714,21 @@ router.post("/:id/messages/:messageId/forward", async (req, res) => {
   const readableIds = await readableReceiptUsers(targetChat.participants);
   if (existing) return res.json({ data: messagePayload(existing, null, readableIds) });
   const forwarded = await Message.create({ chat: targetChat._id, sender: req.auth.user._id, clientId, body: source.body, emotion: source.emotion, attachment, forwardedFrom: source._id });
-  if (await hasOtherSocket(req.app.get("io"), "chat:" + targetChat._id, req.auth.user._id)) { forwarded.deliveredAt = new Date(); await forwarded.save(); }
+  const blockedIds = await blockedPairIds(req.auth.user._id, targetChat.participants);
+  const recipientIds = targetChat.participants
+    .map((participant) => String(participant?._id || participant))
+    .filter((id) => id !== String(req.auth.user._id) && !blockedIds.has(id));
+  if (recipientIds.length && (await hasOnlineSockets(req.app.get("io"), recipientIds)).size > 0) { forwarded.deliveredAt = new Date(); await forwarded.save(); }
   targetChat.lastMessageAt = forwarded.createdAt; await targetChat.save();
   const populated = await Message.findById(forwarded._id).populate("sender", "name avatarUrl").populate({ path: "replyTo", select: "body sender deletedAt", populate: { path: "sender", select: "name avatarUrl" } }); const payload = messagePayload(populated, null, readableIds);
   const io = req.app.get("io");
-  io?.to("chat:" + targetChat._id).emit("message:new", payload);
-  await emitConversationUpdate(io, targetChat, payload);
-  const recipients = await User.find({ _id: { $in: targetChat.participants, $ne: req.auth.user._id }, deletedAt: null });
+  if (io) {
+    let broadcast = io.to("chat:" + targetChat._id);
+    for (const blockedId of blockedIds) broadcast = broadcast.except("user:" + blockedId);
+    broadcast.emit("message:new", payload);
+  }
+  await emitConversationUpdate(io, targetChat, payload, blockedIds);
+  const recipients = await User.find({ _id: { $in: recipientIds }, deletedAt: null });
   await Promise.allSettled(recipients.map(async (recipient) => {
     const settings = targetChat.settings.find((row) => String(row.user) === String(recipient._id));
     if (!activeMute(settings)) return createNotification({ app: req.app, user: recipient, actor: req.auth.user, kind: "message", entityId: targetChat._id, dedupeKey: "message:" + forwarded._id, title: "A message was forwarded", body: req.auth.user.name + " forwarded a message to your conversation." });
