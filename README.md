@@ -158,12 +158,12 @@ For local development, the default `FRONTEND_ORIGIN` and `PORT` match the comman
 
 ### Step 4 — Configure MongoDB Atlas
 
-Use the team's existing shared Atlas deployment:
+Use a per-developer database on the team's Atlas project (or a local MongoDB). Do not share one database or one credential set across the whole team.
 
-1. Sign in to the team's MongoDB Atlas account and open the existing `Cluster0`.
-2. In **Network Access**, add the public IP address of the machine running the backend.
-3. Obtain the shared database username and password securely from the team. Do not request or create a separate cluster for this repository.
-4. Set `MONGODB_URI` in `.env` to the shared connection string, using the `FeelTok` database name. A connection string has this general shape:
+1. Sign in to the MongoDB Atlas account and open the project cluster.
+2. In **Network Access**, add the public IP address of the machine running the backend. Prefer a single IP over `0.0.0.0/0`; if you temporarily allow all addresses, remove the rule as soon as you are done.
+3. Create a least-privilege database user for your own database (read/write on that database only). Keep the credential in your local `.env` and the team's approved secret store.
+4. Set `MONGODB_URI` in `.env` to your connection string, using a database name unique to you (for example `FeelTok_dev_yourname`). A connection string has this general shape:
 
    ```text
    mongodb+srv://<username>:<password>@<cluster-host>/FeelTok?retryWrites=true&w=majority
