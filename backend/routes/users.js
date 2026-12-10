@@ -22,7 +22,7 @@ const { isValidIanaTimezone } = require("../../lib/timezone");
 
 const router = express.Router();
 const searchRateLimit = rateLimit({ windowMs: 60 * 1000, limit: 60, standardHeaders: "draft-8", legacyHeaders: false, identifier: "user-search", keyGenerator: (req) => String(req.auth.user._id) });
-const sensitiveRateLimit = rateLimit({ windowMs: 15 * 60 * 1000, limit: 30, standardHeaders: "draft-8", legacyHeaders: false, identifier: "sensitive-account", keyGenerator: (req) => String(req.auth?.user?._id || req.ip) });
+const sensitiveRateLimit = rateLimit({ windowMs: 15 * 60 * 1000, limit: 30, standardHeaders: "draft-8", legacyHeaders: false, identifier: "sensitive-account", keyGenerator: (req) => String(req.auth.user._id) });
 const EMOTION_NAMES = ["Love", "Gratitude", "Apology", "Appreciation", "Mindfulness", "Thank You"];
 const EMOTION_KEYS = { love: "Love", gratitude: "Gratitude", apology: "Apology", appreciation: "Appreciation", mindfulness: "Mindfulness", thanks: "Thank You" };
 const PRIVACY_ENUMS = {
