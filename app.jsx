@@ -2012,21 +2012,36 @@ function Profile({ toast }) {
   }, this);
 }
 function Auth({ toast, onAuthenticated }) {
-  let [tab, setTab] = useState(new URLSearchParams(location.search).has("join") ? "join" : "login"), [step, setStep] = useState(1), [show, setShow] = useState(false), [forgot, setForgot] = useState(false), [roles, setRoles] = useState(["Friend"]), [loginEmail, setLoginEmail] = useState(""), [loginPassword, setLoginPassword] = useState(""), [forgotEmail, setForgotEmail] = useState(""), [joinName, setJoinName] = useState(""), [joinStory, setJoinStory] = useState(""), [joinEmail, setJoinEmail] = useState(""), [joinPassword, setJoinPassword] = useState(""), [joinConfirmPassword, setJoinConfirmPassword] = useState(""), [joinPasswordVisible, setJoinPasswordVisible] = useState(false), [joinConfirmPasswordVisible, setJoinConfirmPasswordVisible] = useState(false), [authError, setAuthError] = useState("");
+  let [tab, setTab] = useState(new URLSearchParams(location.search).has("join") ? "join" : "login"), [step, setStep] = useState(1), [show, setShow] = useState(false), [forgot, setForgot] = useState(false), [roles, setRoles] = useState(["Friend"]), [loginEmail, setLoginEmail] = useState(""), [loginPassword, setLoginPassword] = useState(""), [forgotEmail, setForgotEmail] = useState(""), [joinName, setJoinName] = useState(""), [joinStory, setJoinStory] = useState(""), [joinEmail, setJoinEmail] = useState(""), [joinPassword, setJoinPassword] = useState(""), [joinConfirmPassword, setJoinConfirmPassword] = useState(""), [joinPasswordVisible, setJoinPasswordVisible] = useState(false), [joinConfirmPasswordVisible, setJoinConfirmPasswordVisible] = useState(false), [authError, setAuthError] = useState(""), [deactivatedEmail, setDeactivatedEmail] = useState("");
   useEffect(() => {
     setShow(false);
     setJoinPasswordVisible(false);
     setJoinConfirmPasswordVisible(false);
+    setDeactivatedEmail("");
   }, [tab, step, forgot]);
   const login = async () => {
     const email = loginEmail.trim().toLowerCase();
     if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email) || !loginPassword) return setAuthError("Enter your email address and password.");
     const result = await apiRequest("/auth/login", { method: "POST", body: { email, password: loginPassword } });
-    if (result.error) return setAuthError(result.error.message);
+    if (result.error) {
+      if (result.error.code === "ACCOUNT_DEACTIVATED") setDeactivatedEmail(email);
+      return setAuthError(result.error.message);
+    }
+    setDeactivatedEmail("");
     onAuthenticated?.(result.data?.user);
     setAuthError("");
     go("/dashboard");
     toast("Welcome back.");
+  };
+  const reactivate = async () => {
+    if (!deactivatedEmail) return;
+    const result = await apiRequest("/auth/reactivate", { method: "POST", body: { email: deactivatedEmail, password: loginPassword } });
+    if (result.error) return setAuthError(result.error.message);
+    setDeactivatedEmail("");
+    setAuthError("");
+    onAuthenticated?.(result.data?.user);
+    go("/dashboard");
+    toast("Your account is active again.");
   };
   const register = async () => {
     const email = joinEmail.trim().toLowerCase();
@@ -2100,6 +2115,11 @@ function Auth({ toast, onAuthenticated }) {
         fileName: "<stdin>",
         lineNumber: 14,
         columnNumber: 1060
+      }, this),
+      deactivatedEmail && /* @__PURE__ */ jsxDEV(Btn, { kind: "primary", onClick: reactivate, children: "Reactivate account" }, void 0, false, {
+        fileName: "<stdin>",
+        lineNumber: 14,
+        columnNumber: 1061
       }, this),
       forgot ? /* @__PURE__ */ jsxDEV("div", { className: "auth-fields", children: [
         /* @__PURE__ */ jsxDEV("div", { className: "field", children: [
@@ -2383,6 +2403,55 @@ function Auth({ toast, onAuthenticated }) {
     columnNumber: 453
   }, this);
 }
+function AuthLinkFlow({ toast }) {
+  const params = new URLSearchParams(location.search);
+  const resetToken = params.get("reset");
+  const verifyToken = params.get("verify");
+  const [password, setPassword] = useState("");
+  const [confirm, setConfirm] = useState("");
+  const [error, setError] = useState("");
+  const [message, setMessage] = useState("");
+  const [busy, setBusy] = useState(Boolean(verifyToken));
+  useEffect(() => {
+    if (!verifyToken) return undefined;
+    let active = true;
+    apiRequest("/auth/verify-email", { method: "POST", body: { token: verifyToken } }).then((result) => {
+      if (!active) return;
+      setBusy(false);
+      if (result.error) setError(result.error.message);
+      else setMessage("Email confirmed. You can sign in with your new address.");
+    });
+    return () => { active = false; };
+  }, [verifyToken]);
+  const submitReset = async () => {
+    if (password.length < 8) return setError("Use at least 8 characters for your password.");
+    if (password !== confirm) return setError("The passwords do not match.");
+    setBusy(true);
+    const result = await apiRequest("/auth/reset-password", { method: "POST", body: { token: resetToken, password } });
+    setBusy(false);
+    if (result.error) return setError(result.error.message);
+    toast("Password updated. Please sign in.");
+    go("/auth");
+  };
+  return React.createElement("div", { className: "auth-wrap" },
+    React.createElement("section", { className: "auth-card glass" },
+      React.createElement(Brand),
+      React.createElement("h1", { className: "serif", style: { fontSize: 37, margin: "24px 0 0" } }, verifyToken ? "Confirm your address." : "Choose a new password."),
+      error && React.createElement("p", { className: "small", role: "alert", style: { color: "var(--orange)", marginTop: 12 } }, error),
+      message && React.createElement("p", { className: "muted", role: "status" }, message),
+      busy ? React.createElement("div", { className: "muted", style: { marginTop: 18 } }, "Just a moment…") : verifyToken
+        ? React.createElement("div", { className: "auth-fields", style: { marginTop: 19 } },
+          React.createElement("button", { className: "filter-btn", onClick: () => go("/auth") }, "Back to login"))
+        : React.createElement("div", { className: "auth-fields", style: { marginTop: 19 } },
+          React.createElement("div", { className: "field" },
+            React.createElement("label", { htmlFor: "newPassword" }, "New password"),
+            React.createElement("input", { className: "input", id: "newPassword", type: "password", value: password, onChange: (event) => setPassword(event.target.value) })),
+          React.createElement("div", { className: "field" },
+            React.createElement("label", { htmlFor: "confirmPassword" }, "Confirm password"),
+            React.createElement("input", { className: "input", id: "confirmPassword", type: "password", value: confirm, onChange: (event) => setConfirm(event.target.value) })),
+          React.createElement(Btn, { kind: "primary", onClick: submitReset }, "Update password")))
+  );
+}
 function App() {
   let [path, setPath] = useState(location.pathname.replace(/\/+$/, "") || "/"), [toastText, setToastText] = useState(""), [account, setAccount] = useState(null), [accountLoading, setAccountLoading] = useState(true), [accountError, setAccountError] = useState("");
   let toast = (x) => setToastText(x);
@@ -2422,6 +2491,22 @@ function App() {
     fileName: "<stdin>",
     lineNumber: 15,
     columnNumber: 352
+  }, this);
+  if (path === "/auth" && (new URLSearchParams(location.search).has("reset") || new URLSearchParams(location.search).has("verify"))) return /* @__PURE__ */ jsxDEV("div", { className: "app", children: [
+    /* @__PURE__ */ jsxDEV(AuthLinkFlow, { toast }, void 0, false, {
+      fileName: "<stdin>",
+      lineNumber: 15,
+      columnNumber: 480
+    }, this),
+    toastText && /* @__PURE__ */ jsxDEV(Toast, { text: toastText, close: () => setToastText("") }, void 0, false, {
+      fileName: "<stdin>",
+      lineNumber: 15,
+      columnNumber: 482
+    }, this)
+  ] }, void 0, true, {
+    fileName: "<stdin>",
+    lineNumber: 15,
+    columnNumber: 460
   }, this);
   if (path === "/auth") return /* @__PURE__ */ jsxDEV("div", { className: "app", children: [
     /* @__PURE__ */ jsxDEV(Auth, { toast, onAuthenticated: updateAccount }, void 0, false, {

@@ -1,4 +1,5 @@
 const express = require("express");
+const crypto = require("crypto");
 const rateLimit = require("express-rate-limit");
 const User = require("../../models/User");
 const Session = require("../../models/Session");
@@ -8,7 +9,8 @@ const { requireDatabase } = require("../config/db");
 const { authenticate, publicUser, clearSessionCookie } = require("../middleware/auth");
 const { objectId, optionalString, requireString, passwordValue, validationError, enumValue, plainObject, booleanValue, email } = require("../middleware/validation");
 const { createUserExportStream } = require("../services/export");
-const { comparePassword, hashPassword, revokeAllSessions, revokeOtherSessions, revokeSession } = require("../services/auth");
+const { comparePassword, hashPassword, hashOpaqueToken, revokeAllSessions, revokeOtherSessions, revokeSession } = require("../services/auth");
+const { appUrl, emailConfigured, sendEmail } = require("../services/email");
 const { disconnectUser } = require("../services/socket-sessions");
 const { recordSecurityEvent } = require("../services/security");
 const { areFriends, friendshipBetween, isBlocked, pair } = require("../services/privacy");
@@ -210,8 +212,25 @@ router.patch("/me/email", sensitiveRateLimit, async (req, res) => {
   if (!(await comparePassword(currentPassword, user.passwordHash))) return res.status(401).json({ error: { code: "PASSWORD_INVALID", message: "The current password is incorrect." } });
   if (newEmail === user.email) return res.status(400).json({ error: { code: "EMAIL_UNCHANGED", message: "Your new email address must be different from your current address." } });
   if (await User.exists({ email: newEmail, _id: { $ne: user._id } })) return res.status(409).json({ error: { code: "EMAIL_IN_USE", message: "An account already uses that email address." } });
-  if (!process.env.SMTP_URL) return res.status(503).json({ error: { code: "EMAIL_SERVICE_UNAVAILABLE", message: "Email verification delivery is not configured." } });
-  return res.status(501).json({ error: { code: "EMAIL_CHANGE_NOT_IMPLEMENTED", message: "Email change delivery is not available yet." } });
+  if (!emailConfigured()) return res.status(503).json({ error: { code: "EMAIL_SERVICE_UNAVAILABLE", message: "Email verification delivery is not configured." } });
+  const token = crypto.randomBytes(32).toString("hex");
+  user.pendingEmail = newEmail;
+  user.emailVerificationTokenHash = hashOpaqueToken(token);
+  user.emailVerificationExpiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
+  await user.save();
+  const link = appUrl("/auth?verify=" + encodeURIComponent(token));
+  try {
+    await sendEmail({
+      to: newEmail,
+      subject: "Confirm your new FeelTok email address",
+      text: "Confirm this address within 24 hours: " + link,
+      html: '<p>Confirm this address within 24 hours.</p><p><a href="' + link + '">Confirm email address</a></p>'
+    });
+  } catch (error) {
+    console.warn(JSON.stringify({ level: "warn", event: "users.email_change_email_failed", code: error.code || error.name || "ERROR" }));
+    return res.status(502).json({ error: { code: "EMAIL_DELIVERY_FAILED", message: "We could not send the verification email. Please try again later." } });
+  }
+  res.status(202).json({ data: { ok: true, pendingEmail: newEmail, message: "Check your new inbox to confirm the change." } });
 });
 
 router.post("/me/password", sensitiveRateLimit, async (req, res) => {
