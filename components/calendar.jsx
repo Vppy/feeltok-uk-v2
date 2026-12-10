@@ -91,7 +91,7 @@ function Calendar({ toast }) {
         h("button", { className: "icon-btn", "aria-label": "Close details", onClick: () => setSelected(null) }, h(X, { size: 17 }))
       ),
       list.length ? h("div", { className: "day-activities" }, list.map((activity) => h("article", { className: "day-activity", key: activity.id },
-        h("div", { className: "day-mood", style: { color: colors[emotions.indexOf(activity.emotion)] || colors[0] } }, activity.emotion),
+        h("div", { className: "day-mood", style: { color: "#753D44", background: `${colors[emotions.indexOf(activity.emotion)] || colors[0]}26` } }, activity.emotion),
         h("div", null,
           h("strong", null, activity.kind, activity.person ? ` · ${activity.person}` : ""),
           h("small", { className: "muted" }, activity.time),

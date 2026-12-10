@@ -9,10 +9,13 @@ const { areFriends, canInteract, isBlocked } = require("../services/privacy");
 const { createNotification } = require("../services/notifications");
 const { assertOwnedAttachment } = require("../services/image-storage");
 const { getActivityStats, recalculateEmotionIndex } = require("../services/activity-stats");
+const { EDIT_WINDOW_MS, canEditActivity } = require("../services/activity-policy");
 
 const router = express.Router();
 const EMOTIONS = ["Love", "Gratitude", "Apology", "Appreciation", "Mindfulness", "Thank You"];
 const EMOTION_KEYS = { love: "Love", gratitude: "Gratitude", apology: "Apology", appreciation: "Appreciation", mindfulness: "Mindfulness", thanks: "Thank You" };
+const ACTIVITY_TOMBSTONE_EMOTION = "Deleted";
+const ACTIVITY_TOMBSTONE_MESSAGE = "This feeling is no longer available.";
 
 function escapeRegExp(value) {
   return String(value).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -24,19 +27,31 @@ function emotion(value) {
 }
 
 function payload(item, viewerId) {
+  const deleted = Boolean(item.deletedAt);
   return {
     id: item._id,
     sender: item.sender ? { id: item.sender._id, name: item.sender.name, avatarUrl: item.sender.avatarUrl } : item.sender,
     recipient: item.recipient ? { id: item.recipient._id, name: item.recipient.name, avatarUrl: item.recipient.avatarUrl } : item.recipient,
-    emotion: item.emotion,
-    message: item.message,
-    attachment: item.attachment,
+    emotion: deleted ? ACTIVITY_TOMBSTONE_EMOTION : item.emotion,
+    message: deleted ? ACTIVITY_TOMBSTONE_MESSAGE : item.message,
+    attachment: deleted ? null : item.attachment,
     acknowledgedAt: item.acknowledgedAt,
     editedAt: item.editedAt,
     reciprocates: item.reciprocates,
     createdAt: item.createdAt,
-    isSaved: viewerId ? (item.savedBy || []).some((entry) => String(entry.user?._id || entry.user) === String(viewerId)) : false
+    deletedAt: item.deletedAt || null,
+    isDeleted: deleted,
+    isSaved: !deleted && viewerId ? (item.savedBy || []).some((entry) => String(entry.user?._id || entry.user) === String(viewerId)) : false
   };
+}
+
+function rejectDeletedActivity(res) {
+  return res.status(410).json({
+    error: {
+      code: "ACTIVITY_DELETED",
+      message: "This feeling is no longer available."
+    }
+  });
 }
 
 async function emitActivityEvent(req, event, item) {
@@ -92,6 +107,7 @@ router.post("/:id/save", async (req, res) => {
   const id = objectId(req.params.id, "Feeling id");
   const item = await Activity.findOne({ _id: id, $or: [{ sender: req.auth.user._id }, { recipient: req.auth.user._id }] });
   if (!item) return res.status(404).json({ error: { code: "ACTIVITY_NOT_FOUND", message: "Feeling not found." } });
+  if (item.deletedAt) return rejectDeletedActivity(res);
   const saved = item.savedBy.some((entry) => String(entry.user) === String(req.auth.user._id));
   if (saved) item.savedBy = item.savedBy.filter((entry) => String(entry.user) !== String(req.auth.user._id));
   else if (!item.savedBy.some((entry) => String(entry.user) === String(req.auth.user._id))) item.savedBy.push({ user: req.auth.user._id, savedAt: new Date() });
@@ -107,11 +123,24 @@ router.post("/", async (req, res) => {
   if (!recipient) return res.status(404).json({ error: { code: "RECIPIENT_NOT_FOUND", message: "Recipient not found." } });
   if (!(await areFriends(req.auth.user._id, recipient._id))) return res.status(403).json({ error: { code: "RECIPIENT_NOT_ELIGIBLE", message: "Feelings can only be sent to accepted friends." } });
   if (!(await canInteract(req.auth.user, recipient, "whoCanSendFeelings"))) return res.status(403).json({ error: { code: "FEELING_NOT_ALLOWED", message: "This person is not accepting feelings from you." } });
+  const clientId = req.body.clientId === undefined ? undefined : requireString(req.body.clientId, "Client id", { max: 100 });
+  if (clientId) {
+    const existing = await Activity.findOne({ sender: req.auth.user._id, recipient: recipient._id, clientId }).populate("sender recipient", "name avatarUrl");
+    if (existing) return res.status(200).json({ data: payload(existing, req.auth.user._id) });
+  }
   const attachment = req.body.attachment ? await assertOwnedAttachment({ url: req.body.attachment.url, userId: req.auth.user._id, purpose: "activity" }) : undefined;
-  const item = await Activity.create({ sender: req.auth.user._id, recipient: recipient._id, emotion: emotion(req.body.emotion), message: requireString(req.body.message, "Message", { max: 1200 }), attachment });
+  let item;
+  try {
+    item = await Activity.create({ sender: req.auth.user._id, recipient: recipient._id, clientId, emotion: emotion(req.body.emotion), message: requireString(req.body.message, "Message", { max: 1200 }), attachment });
+  } catch (error) {
+    if (error.code !== 11000 || !clientId) throw error;
+    const raced = await Activity.findOne({ sender: req.auth.user._id, recipient: recipient._id, clientId }).populate("sender recipient", "name avatarUrl");
+    if (raced) return res.status(200).json({ data: payload(raced, req.auth.user._id) });
+    throw error;
+  }
   const populated = await Activity.findById(item._id).populate("sender recipient", "name avatarUrl");
   await Promise.all([recalculateEmotionIndex(req.auth.user._id), recalculateEmotionIndex(recipient._id)]);
-  await createNotification({ app: req.app, user: recipient, actor: req.auth.user, kind: "activity", entityId: item._id, title: "A feeling for you", body: req.auth.user.name + " sent you a " + item.emotion.toLowerCase() + " feeling." });
+  await createNotification({ app: req.app, user: recipient, actor: req.auth.user, kind: "activity", entityId: item._id, dedupeKey: "activity:" + item._id, title: "A feeling for you", body: req.auth.user.name + " sent you a " + item.emotion.toLowerCase() + " feeling." });
   await emitActivityEvent(req, "activity:new", populated);
   res.status(201).json({ data: payload(populated, req.auth.user._id) });
 });
@@ -125,12 +154,13 @@ router.get("/:id", async (req, res) => {
 router.post("/:id/acknowledge", async (req, res) => {
   const item = await Activity.findOne({ _id: objectId(req.params.id), recipient: req.auth.user._id });
   if (!item) return res.status(404).json({ error: { code: "ACTIVITY_NOT_FOUND", message: "Feeling not found." } });
+  if (item.deletedAt) return rejectDeletedActivity(res);
   if (!item.acknowledgedAt) {
     item.acknowledgedAt = new Date();
     await item.save();
     await recalculateEmotionIndex(req.auth.user._id);
     const sender = await User.findById(item.sender);
-    if (sender) await createNotification({ app: req.app, user: sender, actor: req.auth.user, kind: "acknowledgement", entityId: item._id, title: "Your feeling was acknowledged", body: req.auth.user.name + " acknowledged your feeling." });
+    if (sender) await createNotification({ app: req.app, user: sender, actor: req.auth.user, kind: "acknowledgement", entityId: item._id, dedupeKey: "acknowledgement:" + item._id, title: "Your feeling was acknowledged", body: req.auth.user.name + " acknowledged your feeling." });
   }
   await emitActivityEvent(req, "activity:updated", item);
   res.json({ data: { id: item._id, acknowledgedAt: item.acknowledgedAt } });
@@ -139,6 +169,8 @@ router.post("/:id/acknowledge", async (req, res) => {
 router.patch("/:id", async (req, res) => {
   const item = await Activity.findOne({ _id: objectId(req.params.id), sender: req.auth.user._id });
   if (!item) return res.status(404).json({ error: { code: "ACTIVITY_NOT_FOUND", message: "Feeling not found." } });
+  if (item.deletedAt) return rejectDeletedActivity(res);
+  if (!canEditActivity(item, req.auth.user._id)) return res.status(409).json({ error: { code: "FEELING_EDIT_EXPIRED", message: `Feelings can only be edited for ${EDIT_WINDOW_MS / 60000} minutes.` } });
   if (req.body.message !== undefined) item.message = requireString(req.body.message, "Message", { max: 1200 });
   item.editedAt = new Date();
   await item.save();
@@ -163,11 +195,12 @@ router.delete("/:id", async (req, res) => {
 router.post("/:id/reciprocate", async (req, res) => {
   const original = await Activity.findOne({ _id: objectId(req.params.id), recipient: req.auth.user._id });
   if (!original) return res.status(404).json({ error: { code: "ACTIVITY_NOT_FOUND", message: "Feeling not found." } });
+  if (original.deletedAt) return rejectDeletedActivity(res);
   const sender = await User.findOne({ _id: original.sender, deletedAt: null });
   if (!sender || isBlocked(req.auth.user, sender._id) || !(await canInteract(req.auth.user, sender, "whoCanSendFeelings"))) return res.status(403).json({ error: { code: "FEELING_NOT_ALLOWED", message: "This feeling cannot be reciprocated." } });
   const reciprocal = await Activity.create({ sender: req.auth.user._id, recipient: sender._id, emotion: emotion(req.body.emotion || original.emotion), message: requireString(req.body.message || "Returning the feeling.", "Message", { max: 1200 }), reciprocates: original._id });
   const populated = await Activity.findById(reciprocal._id).populate("sender recipient", "name avatarUrl");
-  await createNotification({ app: req.app, user: sender, actor: req.auth.user, kind: "reaction", entityId: reciprocal._id, title: "A feeling back", body: req.auth.user.name + " sent a feeling back." });
+  await createNotification({ app: req.app, user: sender, actor: req.auth.user, kind: "reaction", entityId: reciprocal._id, dedupeKey: "reaction:" + reciprocal._id, title: "A feeling back", body: req.auth.user.name + " sent a feeling back." });
   await emitActivityEvent(req, "activity:new", populated);
   res.status(201).json({ data: payload(populated, req.auth.user._id) });
 });

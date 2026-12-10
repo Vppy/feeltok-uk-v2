@@ -13,7 +13,7 @@ const NotificationSchema = new mongoose.Schema({
   deletedAt: { type: Date, default: null },
   undoExpiresAt: { type: Date, default: null },
   metadata: { type: mongoose.Schema.Types.Mixed, default: {} }
-}, { timestamps: true });
+}, { timestamps: true, autoIndex: false });
 
 NotificationSchema.index({ user: 1, createdAt: -1 });
 NotificationSchema.index({ user: 1, deletedAt: 1, createdAt: -1 });

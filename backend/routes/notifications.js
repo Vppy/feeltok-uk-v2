@@ -5,7 +5,8 @@ const Friendship = require("../../models/Friendship");
 const { requireDatabase } = require("../config/db");
 const { authenticate } = require("../middleware/auth");
 const { objectId, pagination, validationError, plainObject, enumValue, booleanValue, dateValue } = require("../middleware/validation");
-const { notificationPayload } = require("../services/notifications");
+const { notificationPayloadFor, notificationPayloads, friendRequestState } = require("../services/notifications");
+const { emitFriendshipUpdated } = require("../services/friendships");
 
 const router = express.Router();
 const NOTIFICATION_KINDS = ["activity", "acknowledgement", "message", "invite", "reaction", "system"];
@@ -43,7 +44,7 @@ router.get("/", async (req, res) => {
   const rows = await Notification.find(query).sort({ createdAt: -1 }).limit(limit + 1).populate("actor", "name avatarUrl").lean();
   const hasMore = rows.length > limit;
   const items = rows.slice(0, limit);
-  res.json({ data: { items: items.map(notificationPayload), nextCursor: hasMore ? items[items.length - 1].createdAt.toISOString() : null } });
+  res.json({ data: { items: await notificationPayloads(items, req.auth.user._id), nextCursor: hasMore ? items[items.length - 1].createdAt.toISOString() : null } });
 });
 
 router.get("/unread-count", async (req, res) => {
@@ -101,7 +102,7 @@ async function updateRead(req, res, readAt) {
   const item = await Notification.findOneAndUpdate(userNotificationQuery(req, { _id: objectId(req.params.id, "Notification id"), deletedAt: null }), { $set: { readAt } }, { new: true }).populate("actor", "name avatarUrl");
   if (!item) return res.status(404).json({ error: { code: "NOTIFICATION_NOT_FOUND", message: "Notification not found." } });
   emit(req, "notifications:unread-count", { count: await unreadCount(req) });
-  res.json({ data: notificationPayload(item) });
+  res.json({ data: await notificationPayloadFor(item, req.auth.user._id) });
 }
 
 router.delete("/", async (req, res) => {
@@ -127,30 +128,40 @@ router.post("/:id/restore", async (req, res) => {
   await item.save();
   emit(req, "notifications:changed", { action: "restore", id: item._id });
   emit(req, "notifications:unread-count", { count: await unreadCount(req) });
-  res.json({ data: notificationPayload(item) });
+  res.json({ data: await notificationPayloadFor(item, req.auth.user._id) });
 });
 
 router.post("/:id/request", async (req, res) => {
   const body = plainObject(req.body || {}, "Friend request action");
   const action = body.action;
   if (!["accept", "decline"].includes(action)) throw validationError("Friend request action is invalid.");
-  const notification = await Notification.findOne(userNotificationQuery(req, { _id: objectId(req.params.id, "Notification id"), kind: "invite" }));
+  const notification = await Notification.findOne(userNotificationQuery(req, { _id: objectId(req.params.id, "Notification id"), kind: "invite", deletedAt: null }));
   if (!notification) return res.status(404).json({ error: { code: "NOTIFICATION_NOT_FOUND", message: "Friend request not found." } });
-  const friendship = await Friendship.findById(notification.entityId);
-  if (!friendship || String(friendship.userA) !== String(req.auth.user._id) && String(friendship.userB) !== String(req.auth.user._id)) return res.status(404).json({ error: { code: "FRIEND_REQUEST_NOT_FOUND", message: "Friend request not found." } });
-  friendship.status = action === "accept" ? "accepted" : "declined";
-  friendship.respondedAt = new Date();
-  await friendship.save();
-  notification.readAt = new Date();
-  await notification.save();
+  const expectedVersion = Number(notification.metadata?.requestVersion);
+  const friendshipQuery = {
+    _id: notification.entityId,
+    $or: [{ userA: req.auth.user._id }, { userB: req.auth.user._id }],
+    requestedBy: { $ne: req.auth.user._id },
+    status: "pending"
+  };
+  if (Number.isInteger(expectedVersion)) friendshipQuery.requestVersion = expectedVersion;
+  const friendship = await Friendship.findOneAndUpdate(friendshipQuery, { $set: { status: action === "accept" ? "accepted" : "declined", respondedAt: new Date() } }, { new: true, runValidators: true });
+  if (!friendship) {
+    const current = await Friendship.findById(notification.entityId).select("userA userB requestedBy status requestVersion updatedAt").lean();
+    return res.status(409).json({ error: { code: "FRIEND_REQUEST_RESOLVED", message: "This friend request is no longer pending.", friendRequest: friendRequestState(notification, req.auth.user._id, current) } });
+  }
+  const updatedNotification = await Notification.findOneAndUpdate(userNotificationQuery(req, { _id: notification._id, deletedAt: null }), { $set: { readAt: new Date() } }, { new: true }).populate("actor", "name avatarUrl");
+  emit(req, "notification:updated", { notification: await notificationPayloadFor(updatedNotification || notification, req.auth.user._id) });
   emit(req, "notifications:changed", { action: "request", id: notification._id, status: friendship.status });
   emit(req, "notifications:unread-count", { count: await unreadCount(req) });
+  emitFriendshipUpdated(req.app, friendship, "friend-request-" + action);
   const requester = await User.findById(friendship.requestedBy);
-  if (requester && action === "accept") {
+  if (requester) {
     const { createNotification } = require("../services/notifications");
-    await createNotification({ app: req.app, user: requester, actor: req.auth.user, kind: "invite", entityId: friendship._id, title: "Friend request accepted", body: req.auth.user.name + " accepted your friend request.", dedupeKey: `friend-accepted:${friendship._id}` });
+    const outcome = action === "accept" ? "accepted" : "declined";
+    await createNotification({ app: req.app, user: requester, actor: req.auth.user, kind: "invite", entityId: friendship._id, title: "Friend request " + outcome, body: req.auth.user.name + " " + outcome + " your friend request.", dedupeKey: `friend-${outcome}:${friendship._id}:${friendship.requestVersion || 1}`, metadata: { requestType: outcome, requestVersion: friendship.requestVersion || 1 } });
   }
-  res.json({ data: { status: friendship.status } });
+  res.json({ data: { status: friendship.status, friendRequest: friendRequestState(notification, req.auth.user._id, friendship) } });
 });
 
 module.exports = router;

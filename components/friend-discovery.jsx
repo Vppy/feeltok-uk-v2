@@ -1,6 +1,7 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { ArrowRight, Search, UserPlus } from "lucide-react";
 import { apiErrorMessage, getFriendsResult, searchUsersResult, sendFriendRequest } from "../lib/api.ts";
+import { connectFeelSocket } from "../lib/socket.ts";
 import Avatar from "./avatar.jsx";
 
 const h = React.createElement;
@@ -11,6 +12,21 @@ function FriendDiscovery({ toast, compact = false, onFriendsChange }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [sending, setSending] = useState("");
+  const queryRef = useRef("");
+
+  useEffect(() => { queryRef.current = query; }, [query]);
+
+  useEffect(() => {
+    const socket = connectFeelSocket();
+    if (!socket) return undefined;
+    const refresh = () => {
+      const value = queryRef.current.trim();
+      if (value.length < 2) return;
+      searchUsersResult(value).then((result) => { if (!result.error) setResults(result.data?.users || []); });
+    };
+    socket.on("friendship:updated", refresh);
+    return () => { socket.off("friendship:updated", refresh); socket.disconnect(); };
+  }, []);
 
   useEffect(() => {
     const value = query.trim();
@@ -57,8 +73,8 @@ function FriendDiscovery({ toast, compact = false, onFriendsChange }) {
     results.map((person) => {
       const id = person.id || person._id;
       const status = person.connectionStatus;
-      const action = status === "friends" ? "Connected" : status === "pending-sent" ? "Request sent" : status === "pending-received" ? "Check notifications" : "Add friend";
-      return h("div", { className: "friend-result", key: id }, h(Avatar, { name: person.name, src: person.avatarUrl, className: "avatar friend-result-avatar" }), h("div", { className: "friend-result-copy" }, h("b", null, person.name), person.story && h("small", { className: "muted" }, person.story)), status === "none" ? h("button", { type: "button", className: "btn btn-soft friend-result-action", disabled: sending === id, onClick: () => request(person) }, h(UserPlus, { size: 14 }), sending === id ? "Sending..." : action) : status === "pending-received" ? h("button", { type: "button", className: "btn btn-soft friend-result-action", onClick: () => { history.pushState({}, "", "/notifications"); dispatchEvent(new PopStateEvent("popstate")); } }, action, h(ArrowRight, { size: 14 })) : h("span", { className: "friend-result-status" }, action));
+      const action = status === "friends" ? "Connected" : status === "pending-sent" ? "Request sent" : status === "pending-received" ? "Check notifications" : person.requestAllowed === false ? "Requests unavailable" : "Add friend";
+      return h("div", { className: "friend-result", key: id }, h(Avatar, { name: person.name, src: person.avatarUrl, className: "avatar friend-result-avatar" }), h("div", { className: "friend-result-copy" }, h("b", null, person.name), person.story && h("small", { className: "muted" }, person.story), person.mutualFriendsCount > 0 && h("small", { className: "muted" }, person.mutualFriendsCount + (person.mutualFriendsCount === 1 ? " mutual friend" : " mutual friends"))), status === "none" ? h("button", { type: "button", className: "btn btn-soft friend-result-action", disabled: sending === id || person.requestAllowed === false, onClick: () => request(person) }, h(UserPlus, { size: 14 }), sending === id ? "Sending..." : action) : status === "pending-received" ? h("button", { type: "button", className: "btn btn-soft friend-result-action", onClick: () => { history.pushState({}, "", "/notifications"); dispatchEvent(new PopStateEvent("popstate")); } }, action, h(ArrowRight, { size: 14 })) : h("span", { className: "friend-result-status" }, action));
     }));
 }
 

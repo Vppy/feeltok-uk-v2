@@ -151,7 +151,20 @@ function FriendsSection({ onBackendError, onCount }) {
   const [selected, setSelected] = useState(null);
   const [removeId, setRemoveId] = useState(null);
   const [notice, setNotice] = useState("");
-  useEffect(() => { getFriendsResult().then((result) => { if (result.error) return onBackendError?.(apiErrorMessage(result)); const nextFriends = result.data?.friends || []; setFriends(nextFriends); onCount?.(nextFriends.length); }).finally(() => setLoading(false)); }, []);
+  useEffect(() => {
+    let active = true;
+    const load = () => getFriendsResult().then((result) => {
+      if (!active) return;
+      if (result.error) return onBackendError?.(apiErrorMessage(result));
+      const nextFriends = result.data?.friends || [];
+      setFriends(nextFriends);
+      onCount?.(nextFriends.length);
+    }).finally(() => { if (active) setLoading(false); });
+    load();
+    const socket = connectFeelSocket();
+    socket?.on("friendship:updated", load);
+    return () => { active = false; socket?.off("friendship:updated", load); socket?.disconnect(); };
+  }, []);
   const visible = friends.filter((friend) => friend.name.toLowerCase().includes(query.toLowerCase()));
   const friendRows = visible.map((friend) => {
     const actions = h("div", { className: "fs-friend-actions" }, h("button", { className: "btn btn-soft", type: "button", onClick: () => setSelected(friend) }, h(Eye, { size: 14 }), " View profile"), h("button", { className: "icon-btn fs-danger-icon", type: "button", "aria-label": "Remove " + friend.name, onClick: () => setRemoveId(friend.id) }, h(Trash2, { size: 16 })));
@@ -387,11 +400,12 @@ function PublicProfilePage({ userId }) {
   if (error) return h("div", { className: "feature-page fs-page fs-empty-card neu-raised", role: "alert" }, h("h2", { className: "serif" }, "Profile unavailable"), h("p", { className: "muted" }, error), h("button", { className: "btn btn-soft", type: "button", onClick: () => go("/timeline") }, "Back to Timeline"));
   if (!profile) return h("div", { className: "feature-page fs-page fs-empty-card neu-raised", role: "status" }, h("h2", { className: "serif" }, "Loading profile…"));
   const favorite = EMOTIONS.find((emotion) => emotion[0] === profile.favoriteEmotion || emotion[1] === profile.favoriteEmotion);
+  const mutualFriends = profile.mutualFriends || [];
   return h("div", { className: "feature-page fs-page profile-page public-profile-page" },
     h("button", { className: "btn btn-soft public-profile-back", type: "button", onClick: () => go("/timeline") }, "Back to Timeline"),
     h("section", { className: "fs-section-card neu-raised public-profile-hero" },
       h("div", { className: "public-profile-cover", style: profile.coverUrl ? { backgroundImage: `url(${assetUrl(profile.coverUrl)})` } : undefined }),
-      h("div", { className: "public-profile-identity" }, h(Avatar, { className: "fs-avatar public-profile-avatar", name: profile.name, src: profile.avatarUrl, large: true }), h("div", null, h("span", { className: "eyebrow orange" }, "FeelTok connection"), h("h1", { className: "serif" }, profile.name), profile.story && h("p", { className: "muted" }, profile.story), profile.status?.text && h("span", { className: "fs-status-pill" }, profile.status.text))),
+      h("div", { className: "public-profile-identity" }, h(Avatar, { className: "fs-avatar public-profile-avatar", name: profile.name, src: profile.avatarUrl, large: true }), h("div", null, h("span", { className: "eyebrow orange" }, "FeelTok connection"), h("h1", { className: "serif" }, profile.name), profile.story && h("p", { className: "muted" }, profile.story), profile.status?.text && h("span", { className: "fs-status-pill" }, profile.status.text), mutualFriends.length > 0 && h("p", { className: "muted" }, "Mutual friends: ", mutualFriends.slice(0, 3).map((friend) => friend.name).join(", "), mutualFriends.length > 3 ? ` and ${mutualFriends.length - 3} more` : ""))),
       favorite && h("div", { className: "fs-favourite-chip public-profile-favourite", style: { "--emotion-color": favorite[2] } }, h(favorite[3], { size: 16 }), " Favourite: ", h("strong", null, favorite[0]))
     )
   );

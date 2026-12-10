@@ -4,6 +4,7 @@ const User = require("../../models/User");
 
 const BUCKET_NAME = "profileImages";
 const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
+const MAX_USER_STORAGE_BYTES = 25 * 1024 * 1024;
 const MAX_DIMENSION = 8192;
 const MAX_PIXELS = 25_000_000;
 const SUPPORTED_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
@@ -87,6 +88,24 @@ async function findImage(id) {
   if (!id || !mongoose.isValidObjectId(id)) return null;
   return getBucket().find({ _id: new mongoose.Types.ObjectId(id) }).next();
 }
+async function assertUserStorageQuota(userId, incomingBytes) {
+  const files = await getBucket()
+    .find({ "metadata.ownerId": String(userId) })
+    .toArray();
+
+  const usedBytes = files.reduce(
+    (total, file) => total + (file.length || 0),
+    0
+  );
+
+  if (usedBytes + incomingBytes > MAX_USER_STORAGE_BYTES) {
+    throw imageError(
+      "STORAGE_QUOTA_EXCEEDED",
+      "Your image storage limit has been reached. Delete an existing image before uploading another.",
+      413
+    );
+  }
+}
 
 async function assertOwnedAttachment({ url, userId, purpose }) {
   const match = typeof url === "string" && url.match(/^\/uploads\/attachments\/([a-f\d]{24})$/i);
@@ -132,6 +151,9 @@ async function cleanupReplacedImage({ oldId, newId, userId, purpose }) {
 async function storeUserImage({ userId, purpose, file }) {
   const fields = fieldFor(purpose);
   const processed = await processImageBuffer(file.buffer, file.mimetype);
+
+  await assertUserStorageQuota(userId, processed.buffer.length);
+
   const bucket = getBucket();
   const id = new mongoose.Types.ObjectId();
   const filename = String(userId) + "-" + purpose + "-" + id + "." + processed.format;
@@ -173,19 +195,59 @@ async function storeUserImage({ userId, purpose, file }) {
 async function storeAttachmentImage({ userId, purpose, file }) {
   if (!["activity", "message"].includes(purpose)) throw imageError("IMAGE_PURPOSE_INVALID", "Image purpose is invalid.");
   const processed = await processImageBuffer(file.buffer, file.mimetype);
+
+  await assertUserStorageQuota(userId, processed.buffer.length);
+
   const bucket = getBucket();
   const id = new mongoose.Types.ObjectId();
   const filename = String(userId) + "-" + purpose + "-" + id + "." + processed.format;
   const stream = bucket.openUploadStreamWithId(id, filename, { contentType: processed.contentType, metadata: { ownerId: String(userId), purpose, originalName: String(file.originalname || "image").slice(0, 120), width: processed.width, height: processed.height, uploadedAt: new Date() } });
   await new Promise((resolve, reject) => { stream.once("finish", resolve); stream.once("error", reject); stream.end(processed.buffer); });
+  if (!(await User.exists({ _id: userId, deletedAt: null, deactivatedAt: null }))) {
+    await bucket.delete(id);
+    throw imageError("ACCOUNT_UNAVAILABLE", "This account is unavailable.", 404);
+  }
   return { id, url: "/uploads/attachments/" + String(id), name: String(id), size: processed.buffer.length, contentType: processed.contentType, width: processed.width, height: processed.height };
 }
 
-async function deleteUserImages(userId) {
+async function cleanupDeletedUserImages(userId, { beforeDelete } = {}) {
   const bucket = getBucket();
   const files = await bucket.find({ "metadata.ownerId": String(userId) }).toArray();
-  await Promise.all(files.map((file) => bucket.delete(file._id).catch(() => {})));
-  return files.length;
+  const result = { deleted: 0, retained: 0, failedFileIds: [] };
+
+  for (const file of files) {
+    if (beforeDelete) await beforeDelete(file._id);
+    const profileUrl = imageUrl(file._id);
+    const attachmentUrl = "/uploads/attachments/" + String(file._id);
+    const referenced = await Promise.all([
+      User.exists({
+        $or: [
+          { avatarImageId: file._id },
+          { coverImageId: file._id },
+          { avatarUrl: profileUrl },
+          { coverUrl: profileUrl }
+        ]
+      }),
+      Activity.exists({ "attachment.url": { $in: [profileUrl, attachmentUrl] } }),
+      Message.exists({ "attachment.url": { $in: [profileUrl, attachmentUrl] } })
+    ]);
+
+    if (referenced.some(Boolean)) {
+      result.retained += 1;
+      continue;
+    }
+
+    try {
+      await bucket.delete(file._id);
+      result.deleted += 1;
+    } catch {
+      const stillExists = await bucket.find({ _id: file._id }).next();
+      if (stillExists) result.failedFileIds.push(String(file._id));
+      else result.deleted += 1;
+    }
+  }
+
+  return result;
 }
 
 async function withUserImageLock(userId, task) {
@@ -212,10 +274,12 @@ module.exports = {
   findImage,
   assertOwnedAttachment,
   assertOwnedImage,
+  assertUserStorageQuota,
+  MAX_USER_STORAGE_BYTES,
   processImageBuffer,
   storeUserImage,
   storeAttachmentImage,
-  deleteUserImages,
+  cleanupDeletedUserImages,
   cleanupReplacedImage,
   withUserImageLock,
   getBucket

@@ -1,1 +1,24 @@
-:root{--whistler:#FFF9F2;--ink:#2A1A1D;--orange:#A2646A;--sand:#D6B294;--clay:#C9868D;--mist:#F3C4C6;--cream:#FFF5F7;--champagne:#B89A7A;--thanks:#E6A4A8;--rose-dark:#8A4D54;--border-light:#F8E8D8;--border-warm:#E8C2A8;--shadow-hi:rgba(255,255,255,.85);--shadow-low:rgba(184,154,122,.35);--font-ui:'DM Sans',sans-serif;--font-display:'Fraunces',Georgia,serif;color-scheme:light}
+:root {
+  --whistler: #FFF9F2;
+  --ink: #2A1A1D;
+  --ink-muted: #5C474A;
+  --ink-subtle: #6E585B;
+  --orange: #8A4D54;
+  --sand: #D6B294;
+  --clay: #C9868D;
+  --mist: #F3C4C6;
+  --cream: #FFF5F7;
+  --champagne: #B89A7A;
+  --thanks: #E6A4A8;
+  --rose-dark: #8A4D54;
+  --rose-deep: #753D44;
+  --sage-dark: #4B634E;
+  --border-light: #F8E8D8;
+  --border-warm: #E8C2A8;
+  --shadow-hi: rgba(255, 255, 255, .85);
+  --shadow-low: rgba(184, 154, 122, .35);
+  --font-ui: 'DM Sans', sans-serif;
+  --font-display: 'Fraunces', Georgia, serif;
+  --focus-ring: 3px solid var(--rose-dark);
+  color-scheme: light;
+}

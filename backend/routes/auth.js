@@ -1,5 +1,6 @@
 const express = require("express");
 const rateLimit = require("express-rate-limit");
+const mongoose = require("mongoose");
 const User = require("../../models/User");
 const Invite = require("../../models/Invite");
 const { requireDatabase } = require("../config/db");
@@ -13,35 +14,167 @@ const { smtpUrl } = require("../config/env");
 const router = express.Router();
 const authRateLimit = rateLimit({ windowMs: 15 * 60 * 1000, limit: 30, standardHeaders: "draft-8", legacyHeaders: false });
 
+function transactionUnsupported(error) {
+  return error.code === 20 || /transactions? (?:are|is) not supported|transaction numbers are only allowed|does not support transactions/i.test(String(error.message || ""));
+}
+
+async function createUserWithInvite(userData, invite, inviteToken) {
+  const session = await mongoose.startSession();
+  let user;
+
+  try {
+    await session.withTransaction(async () => {
+      const [createdUser] = await User.create(
+        [{ ...userData, inviteId: invite._id }],
+        { session }
+      );
+      user = createdUser;
+      const now = new Date();
+      const claimed = await Invite.findOneAndUpdate(
+        {
+          _id: invite._id,
+          code: inviteToken,
+          status: "pending",
+          expiresAt: { $gt: now },
+          email: invite.email ?? null
+        },
+        {
+          $set: {
+            status: "used",
+            usedBy: user._id,
+            usedAt: now
+          }
+        },
+        { new: true, session }
+      );
+
+      if (!claimed) {
+        const error = new Error("Invitation became unavailable before it could be claimed.");
+        error.code = "INVITE_CLAIM_FAILED";
+        throw error;
+      }
+    });
+  } finally {
+    await session.endSession();
+  }
+
+  return user;
+}
+
 router.get("/csrf", csrfToken);
+
 
 router.post("/register", authRateLimit, requireDatabase, async (req, res) => {
   const name = requireString(req.body.name, "Name", { min: 2, max: 80 });
   const address = email(req.body.email);
   const password = passwordValue(req.body.password);
-  const inviteToken = req.body.inviteToken === undefined ? null : requireString(req.body.inviteToken, "Invite token", { min: 8, max: 80 }).toUpperCase();
-  const invite = inviteToken ? await Invite.findOne({ code: inviteToken, status: "pending", expiresAt: { $gt: new Date() } }) : null;
-  if (inviteToken && !invite) return res.status(400).json({ error: { code: "INVITE_INVALID", message: "This invitation link is invalid, expired or has already been used." } });
-  if (await User.exists({ email: address })) return res.status(409).json({ error: { code: "EMAIL_IN_USE", message: "An account already uses that email address." } });
+
+  const inviteToken = req.body.inviteToken === undefined
+    ? null
+    : requireString(req.body.inviteToken, "Invite token", {
+        min: 8,
+        max: 80
+      }).toUpperCase();
+
+  const invite = inviteToken
+    ? await Invite.findOne({
+        code: inviteToken,
+        status: "pending",
+        expiresAt: { $gt: new Date() }
+      })
+    : null;
+
+  if (inviteToken && !invite) {
+    return res.status(400).json({
+      error: {
+        code: "INVITE_INVALID",
+        message: "This invitation link is invalid, expired or has already been used."
+      }
+    });
+  }
+
+  if (invite?.email && invite.email.toLowerCase() !== address.toLowerCase()) {
+    return res.status(403).json({
+      error: {
+        code: "INVITE_EMAIL_MISMATCH",
+        message: "This invitation was issued to a different email address."
+      }
+    });
+  }
+
+  if (await User.exists({ email: address })) {
+    return res.status(409).json({
+      error: {
+        code: "EMAIL_IN_USE",
+        message: "An account already uses that email address."
+      }
+    });
+  }
+
+  const userData = {
+    name,
+    email: address,
+    story: typeof req.body.story === "string"
+      ? req.body.story.trim().slice(0, 180)
+      : "",
+    roles: ["Friend"],
+    passwordHash: await hashPassword(password),
+    inviteId: invite?._id || null
+  };
   let user;
   try {
-    user = await User.create({ name, email: address, story: typeof req.body.story === "string" ? req.body.story.trim().slice(0, 180) : "", roles: ["Friend"], passwordHash: await hashPassword(password), inviteId: invite?._id || null });
+    user = invite
+      ? await createUserWithInvite(userData, invite, inviteToken)
+      : await User.create(userData);
   } catch (error) {
-    if (error.code === 11000 && error.keyPattern?.email) return res.status(409).json({ error: { code: "EMAIL_IN_USE", message: "An account already uses that email address." } });
+    if (error.code === 11000 && error.keyPattern?.email) {
+      return res.status(409).json({
+        error: {
+          code: "EMAIL_IN_USE",
+          message: "An account already uses that email address."
+        }
+      });
+    }
+    if (error.code === "INVITE_CLAIM_FAILED") {
+      return res.status(409).json({
+        error: {
+          code: "INVITE_INVALID",
+          message: "This invitation link has already been used or expired."
+        }
+      });
+    }
+    if (invite && transactionUnsupported(error)) {
+      return res.status(503).json({
+        error: {
+          code: "INVITE_REDEMPTION_UNAVAILABLE",
+          message: "Invitation registration requires MongoDB transaction support. No account was created."
+        }
+      });
+    }
     throw error;
   }
-  if (invite) {
-    const now = new Date();
-    const claimed = await Invite.findOneAndUpdate({ _id: invite._id, status: "pending", expiresAt: { $gt: now } }, { $set: { status: "used", usedBy: user._id, usedAt: now } }, { new: true });
-    if (!claimed) {
-      await User.deleteOne({ _id: user._id });
-      return res.status(409).json({ error: { code: "INVITE_INVALID", message: "This invitation link has already been used or expired." } });
-    }
-  }
+
   const session = await createSession({ user, req, res });
-  await recordSecurityEvent({ user, type: "login_success", session: session.session, req, metadata: { method: "register" } });
-  res.status(201).json({ data: { user: publicUser(user), session: { id: session.session._id, expiresAt: session.session.expiresAt } } });
+
+  await recordSecurityEvent({
+    user,
+    type: "login_success",
+    session: session.session,
+    req,
+    metadata: { method: "register" }
+  });
+
+  res.status(201).json({
+    data: {
+      user: publicUser(user),
+      session: {
+        id: session.session._id,
+        expiresAt: session.session.expiresAt
+      }
+    }
+  });
 });
+
 
 router.post("/login", authRateLimit, requireDatabase, async (req, res) => {
   const address = email(req.body.email);

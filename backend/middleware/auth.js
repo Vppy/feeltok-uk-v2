@@ -49,11 +49,38 @@ async function authenticate(req, res, next) {
     if (!session) return res.status(401).json({ error: { code: "SESSION_REVOKED", message: "Your session is no longer active." } });
     const user = await User.findOne({ _id: payload.sub, deletedAt: null, deactivatedAt: null });
     if (!user) return res.status(401).json({ error: { code: "ACCOUNT_UNAVAILABLE", message: "This account is unavailable." } });
-    const now = new Date();
-    session.lastActiveAt = now;
-    await session.save();
-    user.lastSeenAt = now;
-    await User.updateOne({ _id: user._id }, { $set: { lastSeenAt: now } });
+
+const now = new Date();
+const fiveMinutesAgo = new Date(now.getTime() - 5 * 60 * 1000);
+
+// Update session activity only once every 5 minutes
+await Session.updateOne(
+  {
+    _id: session._id,
+    $or: [
+      { lastActiveAt: { $lte: fiveMinutesAgo } },
+      { lastActiveAt: null }
+    ]
+  },
+  { $set: { lastActiveAt: now } }
+);
+
+// Update user activity only once every 5 minutes
+await User.updateOne(
+  {
+    _id: user._id,
+    deletedAt: null,
+    deactivatedAt: null,
+    $or: [
+      { lastSeenAt: { $lte: fiveMinutesAgo } },
+      { lastSeenAt: null }
+    ]
+  },
+  { $set: { lastSeenAt: now } }
+);
+
+user.lastSeenAt = now;
+
     req.auth = { user, session, token, payload };
     next();
   } catch (error) {

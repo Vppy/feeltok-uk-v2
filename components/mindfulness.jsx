@@ -1,7 +1,7 @@
 import { jsxDEV } from "react/jsx-dev-runtime";
 import React, { useEffect, useState } from "react";
 import { Check, ChevronRight, Clock, Pause, Play, SkipForward, Sparkles, Wind, X, ArrowRight } from "lucide-react";
-import { apiErrorMessage, completeMindfulnessSession, getMindfulnessSessionsResult } from "../lib/api.ts";
+import { abandonMindfulnessSession, apiErrorMessage, completeMindfulnessSession, getMindfulnessSessionsResult, startMindfulnessSession } from "../lib/api.ts";
 const acts = [["Breathing", 3, "Gentle", ["Settle in.", "Breathe in slowly through your nose.", "Exhale softly and let your shoulders fall."]], ["Gratitude Pause", 4, "Gentle", ["Notice one thing supporting you.", "Let yourself appreciate it.", "Carry that warmth into your next moment."]], ["Body Scan", 8, "Steady", ["Bring awareness to your feet.", "Travel upward, softening as you go.", "Rest in the feeling of your whole body."]], ["Intention Setting", 3, "Gentle", ["Take one easy breath.", "Ask what matters most today.", "Choose a small intention to carry."]], ["Reflective Journaling", 5, "Gentle", ["Take a moment to arrive.", "Write whatever feels true.", "Close with one kind thought for yourself."]]];
 const clean = (s) => String(s).replace(/[<>]/g, "").slice(0, 1e3);
 function streakDays(list) {
@@ -29,7 +29,7 @@ function go(p) {
   dispatchEvent(new PopStateEvent("popstate"));
 }
 function Mindfulness({ toast, name = "" }) {
-  const [historyList, setHistory] = useState([]), [loading, setLoading] = useState(true), [err, setErr] = useState(""), [activity, setActivity] = useState(null), [left, setLeft] = useState(0), [paused, setPaused] = useState(false), [step, setStep] = useState(0), [done, setDone] = useState(false), [journal, setJournal] = useState(""), [points, setPoints] = useState(0), [saving, setSaving] = useState(false);
+  const [historyList, setHistory] = useState([]), [sessionTotal, setSessionTotal] = useState(0), [loading, setLoading] = useState(true), [err, setErr] = useState(""), [activity, setActivity] = useState(null), [sessionId, setSessionId] = useState(""), [left, setLeft] = useState(0), [paused, setPaused] = useState(false), [step, setStep] = useState(0), [done, setDone] = useState(false), [journal, setJournal] = useState(""), [points, setPoints] = useState(0), [saving, setSaving] = useState(false);
   const firstName = name.trim().split(/\s+/)[0];
   const refresh = async () => {
     setLoading(true);
@@ -41,7 +41,22 @@ function Mindfulness({ toast, name = "" }) {
       return;
     }
     setHistory(result.data?.sessions || []);
+    setSessionTotal(result.data?.total || 0);
     setPoints(result.data?.points || 0);
+    const active = result.data?.activeSession;
+    if (active) {
+      const selectedActivity = acts.find((item) => item[0] === active.activity);
+      if (selectedActivity) {
+        const elapsed = Math.floor((Date.now() - new Date(active.startedAt).getTime()) / 1000);
+        const remaining = Math.max(0, active.minutes * 60 - elapsed);
+        setActivity(selectedActivity);
+        setSessionId(active.id);
+        setLeft(remaining);
+        setDone(remaining === 0);
+        setPaused(false);
+        setStep(0);
+      }
+    }
     setLoading(false);
   };
   useEffect(() => { refresh(); }, []);
@@ -56,31 +71,58 @@ function Mindfulness({ toast, name = "" }) {
     }), 1e3);
     return () => clearInterval(t);
   }, [activity, paused, done]);
-  const start = (a) => {
+  const start = async (a) => {
+    if (saving) return;
+    setSaving(true);
+    const result = await startMindfulnessSession(a[0]);
+    setSaving(false);
+    if (result.error) {
+      toast?.(apiErrorMessage(result));
+      return;
+    }
+    const session = result.data?.session;
+    if (!session?.id || session.activity !== a[0]) {
+      toast?.("Could not start this mindfulness session.");
+      return;
+    }
+    const elapsed = Math.floor((Date.now() - new Date(session.startedAt).getTime()) / 1000);
+    const remaining = Math.max(0, session.minutes * 60 - elapsed);
+    setSessionId(session.id);
     setActivity(a);
-    setLeft(a[1] * 60);
+    setLeft(remaining);
     setPaused(false);
-    setDone(false);
+    setDone(remaining === 0);
     setStep(0);
     setJournal("");
   };
   const close = () => {
+    if (saving) return;
+    const activeSessionId = sessionId;
+    setSessionId("");
     setActivity(null);
     setDone(false);
+    if (activeSessionId) {
+      abandonMindfulnessSession(activeSessionId).then((result) => {
+        if (result.error) toast?.(apiErrorMessage(result));
+      });
+    }
   };
-  const skip = () => step >= 2 ? setDone(true) : setStep(step + 1);
+  const skip = () => setStep((current) => (current + 1) % 3);
   const complete = async () => {
-    if (saving) return false;
+    if (saving || !sessionId) return false;
     setSaving(true);
-    const result = await completeMindfulnessSession(activity[0]);
+    const result = await completeMindfulnessSession(sessionId);
     setSaving(false);
     if (result.error) {
       toast?.(apiErrorMessage(result));
       return false;
     }
-    setHistory((previous) => [result.data.session, ...previous]);
+    setHistory((previous) => [result.data.session, ...previous].slice(0, 100));
+    setSessionTotal(result.data.total);
     setPoints(result.data.points);
-    close();
+    setSessionId("");
+    setActivity(null);
+    setDone(false);
     toast?.("Activity complete \xB7 +10 points");
     return true;
   };
@@ -350,7 +392,7 @@ function Mindfulness({ toast, name = "" }) {
           columnNumber: 2438
         }, this),
         /* @__PURE__ */ jsxDEV("span", { className: "pill neu-inset", children: [
-          historyList.length,
+          sessionTotal,
           " completed"
         ] }, void 0, true, {
           fileName: "<stdin>",
@@ -444,7 +486,7 @@ function Mindfulness({ toast, name = "" }) {
       columnNumber: 2368
     }, this),
     activity && /* @__PURE__ */ jsxDEV("div", { className: "session-overlay", role: "dialog", "aria-modal": "true", "aria-label": activity[0], children: [
-      /* @__PURE__ */ jsxDEV("button", { className: "session-close icon-btn", "aria-label": "Close", onClick: close, children: /* @__PURE__ */ jsxDEV(X, {}, void 0, false, {
+      /* @__PURE__ */ jsxDEV("button", { className: "session-close icon-btn", "aria-label": "Close", disabled: saving, onClick: close, children: /* @__PURE__ */ jsxDEV(X, {}, void 0, false, {
         fileName: "<stdin>",
         lineNumber: 5,
         columnNumber: 3372

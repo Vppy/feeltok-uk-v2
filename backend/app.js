@@ -3,8 +3,9 @@ const helmet = require("helmet");
 const cors = require("cors");
 const cookieParser = require("cookie-parser");
 const rateLimit = require("express-rate-limit");
+const crypto = require("crypto");
 const { frontendOrigins, trustProxy } = require("./config/env");
-const { databaseStatus } = require("./config/db");
+const { databaseStatus, requireDatabase } = require("./config/db");
 const { csrfProtection } = require("./middleware/csrf");
 const { notFound, errorHandler } = require("./middleware/errors");
 
@@ -37,6 +38,13 @@ function createApp() {
   app.use(express.json({ limit: "1mb" }));
   app.use(express.urlencoded({ extended: false, limit: "1mb" }));
   app.use(rateLimit({ windowMs: 15 * 60 * 1000, limit: 600, standardHeaders: "draft-8", legacyHeaders: false }));
+  app.use((req, res, next) => {
+    const supplied = req.get("x-request-id");
+    const requestId = supplied && /^[A-Za-z0-9._-]{1,80}$/.test(supplied) ? supplied : crypto.randomUUID();
+    req.requestId = requestId;
+    res.set("X-Request-ID", requestId);
+    next();
+  });
   app.use(csrfProtection);
   app.use((req, res, next) => {
     if (["GET", "HEAD", "OPTIONS"].includes(req.method) || req.is("multipart/form-data")) return next();
@@ -50,6 +58,12 @@ function createApp() {
     const database = databaseStatus();
     const ready = database.state === "connected" && database.readyState === 1;
     res.status(ready ? 200 : 503).json({ ok: ready, database });
+  });
+  app.use("/api", (req, res, next) => {
+    if (req.method === "GET" && req.originalUrl.split("?")[0] === "/api/auth/csrf") {
+      return next();
+    }
+    return requireDatabase(req, res, next);
   });
 
   app.use("/api/auth", require("./routes/auth"));

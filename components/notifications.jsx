@@ -51,7 +51,8 @@ function normalize(item) {
   const created = new Date(item.createdAt);
   const today = new Date();
   const group = created.toDateString() === today.toDateString() ? "Today" : created.getTime() > today.getTime() - 48 * 60 * 60 * 1000 ? "Yesterday" : "Earlier";
-  return { ...item, id: String(item.id), kind, title: item.title || "Notification", sender: item.actor?.name || "FeelTok", unread: !item.readAt, time: created.toLocaleString(), group, route: kind === "messages" ? "/chat" : kind === "requests" ? "/invite" : "/timeline", icon, tone: kind === "feelings" ? "love" : kind === "messages" ? "gratitude" : kind === "reactions" ? "appreciation" : "thanks", request: kind === "requests", senderAvailable: Boolean(item.actor) };
+  const friendRequest = item.friendRequest || { status: "unavailable", canRespond: false };
+  return { ...item, id: String(item.id), kind, title: item.title || "Notification", sender: item.actor?.name || "FeelTok", unread: !item.readAt, time: created.toLocaleString(), group, route: kind === "messages" ? "/chat" : kind === "requests" ? "/invite" : "/timeline", icon, tone: kind === "feelings" ? "love" : kind === "messages" ? "gratitude" : kind === "reactions" ? "appreciation" : "thanks", friendRequest, request: Boolean(friendRequest.canRespond), senderAvailable: Boolean(item.actor) };
 }
 
 function useNotificationSummary() {
@@ -64,9 +65,11 @@ function useNotificationSummary() {
     const socket = connectFeelSocket();
     socket?.on("notification:new", load);
     socket?.on("notification:deleted", load);
+    socket?.on("notification:updated", load);
+    socket?.on("notifications:changed", load);
     window.addEventListener("feeltok-notifications-unread", sync);
     window.addEventListener("feeltok-notifications-refresh", sync);
-    return () => { socket?.off("notification:new", load); socket?.off("notification:deleted", load); socket?.disconnect(); window.removeEventListener("feeltok-notifications-unread", sync); window.removeEventListener("feeltok-notifications-refresh", sync); };
+    return () => { socket?.off("notification:new", load); socket?.off("notification:deleted", load); socket?.off("notification:updated", load); socket?.off("notifications:changed", load); socket?.disconnect(); window.removeEventListener("feeltok-notifications-unread", sync); window.removeEventListener("feeltok-notifications-refresh", sync); };
   }, []);
   return { items, unread };
 }
@@ -140,6 +143,10 @@ function kindLabel(kind) {
   return kind === "feelings" ? "Feeling" : kind === "messages" ? "Message" : kind === "requests" ? "Friend request" : "Reaction";
 }
 
+function friendRequestLabel(status) {
+  return status === "pending-outgoing" ? "Pending" : status === "accepted" ? "Accepted" : status === "declined" ? "Declined" : status === "superseded" || status === "removed" ? "No longer available" : "Friend request";
+}
+
 function NotificationCard({ item, selected, selectionMode, onSelect, onUpdate, onDelete, onOpen, onSender, onRequest }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [requestState, setRequestState] = useState("");
@@ -161,8 +168,9 @@ function NotificationCard({ item, selected, selectionMode, onSelect, onUpdate, o
       setRequestPending(false);
     }
   };
+  const requestStatus = item.kind === "requests" && !item.request ? h("span", { className: "fs-local-note" }, friendRequestLabel(item.friendRequest?.status)) : null;
   const requestActions = item.request && h("div", { className: "fs-request-actions" }, requestState ? h("span", { className: "fs-local-note" }, requestState) : h(React.Fragment, null, h("button", { className: "btn btn-primary", type: "button", disabled: requestPending, onClick: () => handleRequest("accept") }, "Accept"), h("button", { className: "btn btn-soft", type: "button", disabled: requestPending, onClick: () => handleRequest("decline") }, "Decline")));
-  return h("article", { className: "fs-notification-card neu-raised " + (item.unread ? "is-unread" : "") + (selected ? " is-selected" : "") }, main, requestActions, h("button", { className: "fs-open-activity", type: "button", onClick: () => onOpen(item.route) }, h(Icon, { size: 14 }), "Open activity", h(ChevronRight, { size: 14 })));
+  return h("article", { className: "fs-notification-card neu-raised " + (item.unread ? "is-unread" : "") + (selected ? " is-selected" : "") }, main, requestStatus, requestActions, h("button", { className: "fs-open-activity", type: "button", onClick: () => onOpen(item.route) }, h(Icon, { size: 14 }), "Open activity", h(ChevronRight, { size: 14 })));
 }
 
 function Notifications() {
@@ -189,7 +197,9 @@ function Notifications() {
     const socket = connectFeelSocket();
     socket?.on("notification:new", load);
     socket?.on("notification:deleted", load);
-    return () => { socket?.off("notification:new", load); socket?.off("notification:deleted", load); socket?.disconnect(); };
+    socket?.on("notification:updated", load);
+    socket?.on("notifications:changed", load);
+    return () => { socket?.off("notification:new", load); socket?.off("notification:deleted", load); socket?.off("notification:updated", load); socket?.off("notifications:changed", load); socket?.disconnect(); };
   }, []);
 
   useEffect(() => {
@@ -232,7 +242,8 @@ function Notifications() {
   const onRequest = async (id, action) => {
     const result = await apiRequest("/notifications/" + encodeURIComponent(id) + "/request", { method: "POST", body: { action } });
     if (result.error) return false;
-    setItems((current) => current.map((item) => item.id === id ? { ...item, unread: false } : item));
+    const friendRequest = result.data?.friendRequest;
+    setItems((current) => current.map((item) => item.id === id ? { ...item, unread: false, ...(friendRequest ? { friendRequest, request: Boolean(friendRequest.canRespond) } : {}) } : item));
     window.dispatchEvent(new CustomEvent("feeltok-notifications-refresh"));
     window.dispatchEvent(new CustomEvent("feeltok-notifications-unread", { detail: { count: items.filter((item) => item.unread && item.id !== id).length } }));
     return true;
