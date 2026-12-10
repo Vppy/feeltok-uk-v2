@@ -8,7 +8,8 @@ const { requireDatabase } = require("../config/db");
 const { authenticate, publicUser, clearSessionCookie } = require("../middleware/auth");
 const { objectId, optionalString, requireString, passwordValue, validationError, enumValue, plainObject, booleanValue, email } = require("../middleware/validation");
 const { createUserExportStream } = require("../services/export");
-const { comparePassword, hashPassword, revokeAllSessions, revokeSession } = require("../services/auth");
+const { comparePassword, hashPassword, revokeAllSessions, revokeOtherSessions, revokeSession } = require("../services/auth");
+const { disconnectUser } = require("../services/socket-sessions");
 const { recordSecurityEvent } = require("../services/security");
 const { areFriends, friendshipBetween, isBlocked, pair } = require("../services/privacy");
 const { emitFriendshipUpdated, getMutualFriends, getMutualFriendsByTarget } = require("../services/friendships");
@@ -219,7 +220,7 @@ router.post("/me/password", async (req, res) => {
   if (!(await comparePassword(currentPassword, user.passwordHash))) return res.status(401).json({ error: { code: "PASSWORD_INVALID", message: "The current password is incorrect." } });
   user.passwordHash = await hashPassword(newPassword);
   await user.save();
-  await Session.updateMany({ user: user._id, _id: { $ne: req.auth.session._id }, revokedAt: null }, { $set: { revokedAt: new Date(), revokedReason: "password_changed", current: false } });
+  await revokeOtherSessions(user._id, req.auth.session._id, "password_changed", req.app.get("io"));
   await recordSecurityEvent({ user, type: "password_changed", session: req.auth.session, req });
   res.json({ data: { ok: true } });
 });
@@ -255,13 +256,13 @@ router.get("/me/sessions", async (req, res) => {
 router.delete("/me/sessions/:id", async (req, res) => {
   const session = await Session.findOne({ _id: objectId(req.params.id, "Session id"), user: req.auth.user._id, revokedAt: null });
   if (!session) return res.status(404).json({ error: { code: "SESSION_NOT_FOUND", message: "Session not found." } });
-  await revokeSession(session, "revoked_by_user");
+  await revokeSession(session, "revoked_by_user", req.app.get("io"));
   await recordSecurityEvent({ user: req.auth.user, type: "session_revoked", session, req, metadata: { reason: "revoked_by_user" } });
   res.json({ data: { ok: true } });
 });
 
 router.post("/me/sessions/logout-all", async (req, res) => {
-  await revokeAllSessions(req.auth.user._id, "logout_all");
+  await revokeAllSessions(req.auth.user._id, "logout_all", req.app.get("io"));
   await recordSecurityEvent({ user: req.auth.user, type: "logout_all", req });
   clearSessionCookie(res);
   res.json({ data: { ok: true } });
@@ -299,7 +300,7 @@ router.post("/me/deactivate", async (req, res) => {
   if (!(await comparePassword(password, user.passwordHash))) return res.status(401).json({ error: { code: "PASSWORD_INVALID", message: "The password is incorrect." } });
   user.deactivatedAt = new Date();
   await user.save();
-  await revokeAllSessions(user._id, "account_deactivated");
+  await revokeAllSessions(user._id, "account_deactivated", req.app.get("io"));
   await recordSecurityEvent({ user, type: "account_deactivated", req });
   clearSessionCookie(res);
   res.json({ data: { ok: true } });
@@ -320,6 +321,7 @@ router.delete("/me", async (req, res) => {
       throw error;
     }
 
+    disconnectUser(req.app.get("io"), user._id);
     clearSessionCookie(res);
     res.status(202).json({
       data: {

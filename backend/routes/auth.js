@@ -211,14 +211,14 @@ router.get("/me", requireDatabase, authenticate, (req, res) => res.json({ data: 
 
 router.post("/logout", requireDatabase, authenticate, async (req, res) => {
   const { revokeSession } = require("../services/auth");
-  await revokeSession(req.auth.session, "logout");
+  await revokeSession(req.auth.session, "logout", req.app.get("io"));
   await recordSecurityEvent({ user: req.auth.user, type: "session_revoked", session: req.auth.session, req, metadata: { reason: "logout" } });
   clearSessionCookie(res);
   res.json({ data: { ok: true } });
 });
 
 router.post("/logout-all", requireDatabase, authenticate, async (req, res) => {
-  await revokeAllSessions(req.auth.user._id, "logout_all");
+  await revokeAllSessions(req.auth.user._id, "logout_all", req.app.get("io"));
   await recordSecurityEvent({ user: req.auth.user, type: "logout_all", req });
   clearSessionCookie(res);
   res.json({ data: { ok: true } });
@@ -240,7 +240,7 @@ router.post("/reset-password", authRateLimit, requireDatabase, async (req, res) 
   user.passwordResetTokenHash = null;
   user.passwordResetExpiresAt = null;
   await user.save();
-  await revokeAllSessions(user._id, "password_changed");
+  await revokeAllSessions(user._id, "password_changed", req.app.get("io"));
   await recordSecurityEvent({ user, type: "password_changed", req });
   res.json({ data: { ok: true } });
 });

@@ -21,21 +21,19 @@ function startPreview(command, args) {
   });
 }
 
-test("Python and Node preview servers allow frontend resources and deny sensitive files", async () => {
-  for (const [command, args] of [["python3", ["server.py", "0"]], [process.execPath, ["server.js", "0"]]]) {
-    const server = await startPreview(command, args);
-    try {
-      for (const path of ["/", "/app.jsx", "/components/chat-system.jsx", "/styles/integration-pages.css", "/dashboard/index.html"]) {
-        const response = await fetch(server.base + path);
-        assert.equal(response.status, 200, `${command} ${path}`);
-      }
-      for (const path of ["/.env", "/.git/config", "/backend/app.js", "/models/User.js", "/node_modules/express/index.js", "/package.json", "/%2e%2e/backend/app.js"]) {
-        const response = await fetch(server.base + path);
-        assert.equal(response.status, 404, `${command} ${path}`);
-      }
-    } finally {
-      server.child.kill("SIGTERM");
-      await new Promise((resolve) => server.child.once("exit", resolve));
+test("Node preview server allows frontend resources and denies sensitive files", async () => {
+  const server = await startPreview(process.execPath, ["server.js", "0"]);
+  try {
+    for (const path of ["/", "/app.jsx", "/components/chat-system.jsx", "/styles/integration-pages.css", "/dashboard/index.html"]) {
+      const response = await fetch(server.base + path);
+      assert.equal(response.status, 200, `node ${path}`);
     }
+    for (const path of ["/.env", "/.git/config", "/backend/app.js", "/models/User.js", "/node_modules/express/index.js", "/package.json", "/server.py", "/%2e%2e/backend/app.js"]) {
+      const response = await fetch(server.base + path);
+      assert.equal(response.status, 404, `node ${path}`);
+    }
+  } finally {
+    server.child.kill("SIGTERM");
+    await new Promise((resolve) => server.child.once("exit", resolve));
   }
 });

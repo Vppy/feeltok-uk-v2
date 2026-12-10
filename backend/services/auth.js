@@ -5,6 +5,7 @@ const User = require("../../models/User");
 const { sessionDays } = require("../config/env");
 const { deviceInfo } = require("./security");
 const { signSession, setSessionCookie, clearSessionCookie } = require("../middleware/auth");
+const { disconnectSession, disconnectUser } = require("./socket-sessions");
 
 async function hashPassword(password) {
   return bcrypt.hash(password, 12);
@@ -39,20 +40,43 @@ async function createSession({ user, req, res }) {
   return { session, token };
 }
 
-async function revokeSession(session, reason = "logout") {
+async function revokeSession(session, reason = "logout", io = null) {
   if (!session) return;
   session.revokedAt = new Date();
   session.revokedReason = reason;
   session.current = false;
   await session.save();
+  disconnectSession(io, session._id);
 }
 
-async function revokeAllSessions(userId, reason = "logout_all") {
-  return Session.updateMany({ user: userId, revokedAt: null }, { $set: { revokedAt: new Date(), revokedReason: reason, current: false } });
+async function revokeAllSessions(userId, reason = "logout_all", io = null) {
+  const sessions = await Session.find({ user: userId, revokedAt: null }).select("_id").lean();
+  const result = await Session.updateMany(
+    { user: userId, revokedAt: null },
+    { $set: { revokedAt: new Date(), revokedReason: reason, current: false } }
+  );
+  for (const session of sessions) disconnectSession(io, session._id);
+  disconnectUser(io, userId);
+  return result;
+}
+
+async function revokeOtherSessions(userId, keepSessionId, reason = "password_changed", io = null) {
+  const sessions = await Session.find({
+    user: userId,
+    _id: { $ne: keepSessionId },
+    revokedAt: null
+  }).select("_id").lean();
+  if (!sessions.length) return { modifiedCount: 0 };
+  const result = await Session.updateMany(
+    { _id: { $in: sessions.map((session) => session._id) } },
+    { $set: { revokedAt: new Date(), revokedReason: reason, current: false } }
+  );
+  for (const session of sessions) disconnectSession(io, session._id);
+  return result;
 }
 
 async function findUserWithPassword(email) {
   return User.findOne({ email, deletedAt: null }).select("+passwordHash +passwordResetTokenHash +emailVerificationTokenHash");
 }
 
-module.exports = { hashPassword, comparePassword, hashOpaqueToken, createSession, revokeSession, revokeAllSessions, findUserWithPassword, clearSessionCookie };
+module.exports = { hashPassword, comparePassword, hashOpaqueToken, createSession, revokeSession, revokeAllSessions, revokeOtherSessions, findUserWithPassword, clearSessionCookie };
