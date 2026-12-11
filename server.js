@@ -9,7 +9,7 @@ const root = path.resolve(__dirname);
 const requestedPort = process.argv[2] || process.env.PORT || "3000";
 const parsedPort = Number.parseInt(requestedPort, 10);
 const port = Number.isNaN(parsedPort) ? 3000 : parsedPort;
-const spaRoutes = new Set(["/auth", "/invite", "/profile", "/notifications", "/settings"]);
+const spaRoutes = new Set(["/auth", "/invite", "/profile", "/notifications", "/settings", "/stories"]);
 const noStoreExtensions = new Set([".html", ".jsx", ".ts", ".tsx", ".css"]);
 const allowedRootFiles = new Set(["/index.html", "/app.jsx", "/styles.css"]);
 const allowedDirectories = new Set(["/admin", "/calendar", "/chat", "/components", "/dashboard", "/lib", "/mindfulness", "/notifications", "/styles", "/timeline"]);
@@ -53,16 +53,20 @@ function normaliseRequestPath(requestPath) {
   return normalised.startsWith("/") ? normalised : null;
 }
 
+function isStoriesRoute(requestPath) {
+  return requestPath === "/stories" || requestPath.startsWith("/stories/");
+}
+
 function isAllowedPath(requestPath) {
   const normalised = normaliseRequestPath(requestPath);
   if (!normalised || protectedPrefixes.some((prefix) => normalised === prefix || normalised.startsWith(prefix + "/"))) return false;
-  if (normalised === "/" || spaRoutes.has(normalised) || allowedRootFiles.has(normalised)) return true;
+  if (normalised === "/" || spaRoutes.has(normalised) || isStoriesRoute(normalised) || allowedRootFiles.has(normalised)) return true;
   return [...allowedDirectories].some((directory) => normalised === directory || normalised.startsWith(directory + "/"));
 }
 
 function fileForPath(requestPath) {
   if (!isAllowedPath(requestPath)) return null;
-  const candidatePath = spaRoutes.has(requestPath) ? "/index.html" : requestPath;
+  const candidatePath = spaRoutes.has(requestPath) || isStoriesRoute(requestPath) ? "/index.html" : requestPath;
   const filePath = path.resolve(root, "." + candidatePath);
   if (!isInsideRoot(filePath)) return null;
 

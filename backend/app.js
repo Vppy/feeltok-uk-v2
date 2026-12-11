@@ -71,6 +71,10 @@ function createApp() {
   app.use("/api/moods", require("./routes/moods"));
   app.use("/api/mindfulness", require("./routes/mindfulness"));
   app.use("/api/activities", require("./routes/activities"));
+  app.use("/api/stories", require("./routes/stories"));
+
+
+
   app.use("/api/notifications", require("./routes/notifications"));
   app.use("/api/invites", require("./routes/invites"));
   app.use("/api/chats", require("./routes/chats"));

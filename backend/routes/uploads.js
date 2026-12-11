@@ -5,6 +5,7 @@ const User = require("../../models/User");
 const Activity = require("../../models/Activity");
 const Chat = require("../../models/Chat");
 const Message = require("../../models/Message");
+const Story = require("../../models/Story");
 const { requireDatabase } = require("../config/db");
 const { authenticate } = require("../middleware/auth");
 const { areFriends, isBlocked } = require("../services/privacy");
@@ -24,15 +25,27 @@ const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX
 router.post("/attachment", requireDatabase, authenticate, upload.single("file"), async (req, res) => {
   if (!req.file) return res.status(422).json({ error: { code: "IMAGE_REQUIRED", message: "Choose a JPG, PNG or WebP image." } });
   const purpose = String(req.body?.purpose || "");
-  if (!["activity", "message"].includes(purpose)) return res.status(422).json({ error: { code: "IMAGE_PURPOSE_INVALID", message: "Image purpose is invalid." } });
+  if (!["activity", "message", "story"].includes(purpose)) return res.status(422).json({ error: { code: "IMAGE_PURPOSE_INVALID", message: "Image purpose is invalid." } });
   const data = await withUserImageLock(req.auth.user._id, () => storeAttachmentImage({ userId: req.auth.user._id, purpose, file: req.file }));
   res.status(201).json({ data });
+});
+
+downloadRouter.get("/attachments/:id", requireDatabase, async (req, res, next) => {
+  if (!mongoose.isValidObjectId(req.params.id)) return next();
+  const file = await findImage(req.params.id);
+  if (!file || file.metadata?.purpose !== "story") return next();
+  const url = "/uploads/attachments/" + String(file._id);
+  if (!(await Story.exists({ status: "published", coverImageUrl: url }))) return next();
+  res.set({ "Content-Type": file.contentType || "application/octet-stream", "Content-Length": String(file.length), "Cache-Control": "public, max-age=300" });
+  const stream = getBucket().openDownloadStream(file._id);
+  stream.once("error", next);
+  stream.pipe(res);
 });
 
 downloadRouter.get("/attachments/:id", requireDatabase, authenticate, async (req, res, next) => {
   if (!mongoose.isValidObjectId(req.params.id)) return res.status(404).json({ error: { code: "IMAGE_NOT_FOUND", message: "Image not found." } });
   const file = await findImage(req.params.id);
-  if (!file || !["activity", "message"].includes(file.metadata?.purpose)) return res.status(404).json({ error: { code: "IMAGE_NOT_FOUND", message: "Image not found." } });
+  if (!file || !["activity", "message", "story"].includes(file.metadata?.purpose)) return res.status(404).json({ error: { code: "IMAGE_NOT_FOUND", message: "Image not found." } });
   const url = "/uploads/attachments/" + String(file._id);
   let permitted = String(file.metadata?.ownerId) === String(req.auth.user._id);
   if (!permitted && file.metadata.purpose === "activity") permitted = Boolean(await Activity.exists({ attachment: { $exists: true }, $or: [{ sender: req.auth.user._id }, { recipient: req.auth.user._id }], "attachment.url": url }));

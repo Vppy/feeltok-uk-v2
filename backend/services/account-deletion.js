@@ -12,6 +12,7 @@ const MindfulnessSession = require("../../models/MindfulnessSession");
 const Message = require("../../models/Message");
 const Chat = require("../../models/Chat");
 const Activity = require("../../models/Activity");
+const Story = require("../../models/Story");
 const AccountDeletionImageCleanup = require("../../models/AccountDeletionImageCleanup");
 const { hashPassword } = require("./auth");
 
@@ -211,6 +212,8 @@ async function deleteUserAccount(userId) {
         { session }
       );
       await Activity.updateMany({ "savedBy.user": userId }, { $pull: { savedBy: { user: userId } } }, { session });
+      await Story.deleteMany({ author: userId }, { session });
+      await Story.updateMany({ savedBy: userId }, { $pull: { savedBy: userId } }, { session });
       await SecurityEvent.deleteMany({ user: userId }, { session });
 
       if (inviteIds.length) {
