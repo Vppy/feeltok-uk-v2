@@ -22,7 +22,7 @@ const UserSchema = new mongoose.Schema({
   story: { type: String, maxlength: 180, default: "" },
   favoriteEmotion: { type: String, enum: ["Love", "Gratitude", "Apology", "Appreciation", "Mindfulness", "Thank You"], default: null },
   status: { type: StatusSchema, default: null },
-  roles: { type: [String], enum: ["Mother", "Friend", "Colleague", "Partner", "Daughter", "Admin", "Moderator"], default: ["Friend"] },
+  roles: { type: [String], enum: ["Mother", "Friend", "Colleague", "Partner", "Daughter", "Admin", "Moderator", "Superadmin", "superadmin", "user"], default: ["Friend"] },
   inviteId: { type: mongoose.Schema.Types.ObjectId, ref: "Invite", default: null },
   emotionIndex: { type: Number, default: 0, min: 0, max: 100 },
   notificationPreferences: {

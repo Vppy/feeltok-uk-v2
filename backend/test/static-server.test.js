@@ -39,3 +39,20 @@ test("Python and Node preview servers allow frontend resources and deny sensitiv
     }
   }
 });
+
+test("admin pages load the admin entry point on direct visits", async () => {
+  const server = await startPreview(process.execPath, ["server.js", "0"]);
+  try {
+    for (const route of ["/admin", "/admin/activities", "/admin/users"]) {
+      const response = await fetch(server.base + route);
+      assert.equal(response.status, 200, route);
+      assert.match(await response.text(), /href="\.\.\/styles\.css"/, `${route} should use the admin entry point`);
+    }
+    for (const resource of ["/styles.css", "/app.jsx", "/components/admin.jsx"]) {
+      assert.equal((await fetch(server.base + resource)).status, 200, resource);
+    }
+  } finally {
+    server.child.kill("SIGTERM");
+    await new Promise((resolve) => server.child.once("exit", resolve));
+  }
+});

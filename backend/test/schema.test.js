@@ -90,6 +90,24 @@ test("assigned schemas validate profile, chat and relationship invariants withou
   await assert.rejects(invalidMindfulnessSession.validate(), (error) => Boolean(error.errors.activity && error.errors.minutes));
 });
 
+test("existing admin roles remain valid when login updates the account", async () => {
+  const User = mongoose.model("User");
+  const passwordHash = "existing-password-hash";
+  const admin = User.hydrate({
+    _id: new mongoose.Types.ObjectId(),
+    name: "Admin",
+    email: "admin@gmail.com",
+    passwordHash,
+    roles: ["user", "superadmin"]
+  });
+  admin.lastLoginAt = new Date();
+
+  await admin.validate();
+
+  assert.deepEqual(admin.roles, ["user", "superadmin"]);
+  assert.equal(admin.passwordHash, passwordHash);
+});
+
 test("message collaboration fields and private conversation settings validate without MongoDB", async () => {
   const Chat = mongoose.model("Chat");
   const Message = mongoose.model("Message");

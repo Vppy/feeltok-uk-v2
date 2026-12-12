@@ -9,7 +9,16 @@ const root = path.resolve(__dirname);
 const requestedPort = process.argv[2] || process.env.PORT || "3000";
 const parsedPort = Number.parseInt(requestedPort, 10);
 const port = Number.isNaN(parsedPort) ? 3000 : parsedPort;
-const spaRoutes = new Set(["/auth", "/invite", "/profile", "/notifications", "/settings"]);
+const spaRoutes = new Map([
+  ["/auth", "/index.html"],
+  ["/invite", "/index.html"],
+  ["/profile", "/index.html"],
+  ["/notifications", "/index.html"],
+  ["/settings", "/index.html"],
+  ["/admin", "/admin/index.html"],
+  ["/admin/activities", "/admin/index.html"],
+  ["/admin/users", "/admin/index.html"]
+]);
 const noStoreExtensions = new Set([".html", ".jsx", ".ts", ".tsx", ".css"]);
 const allowedRootFiles = new Set(["/index.html", "/app.jsx", "/styles.css"]);
 const allowedDirectories = new Set(["/admin", "/calendar", "/chat", "/components", "/dashboard", "/lib", "/mindfulness", "/notifications", "/styles", "/timeline"]);
@@ -62,7 +71,7 @@ function isAllowedPath(requestPath) {
 
 function fileForPath(requestPath) {
   if (!isAllowedPath(requestPath)) return null;
-  const candidatePath = spaRoutes.has(requestPath) ? "/index.html" : requestPath;
+  const candidatePath = spaRoutes.get(requestPath) || requestPath;
   const filePath = path.resolve(root, "." + candidatePath);
   if (!isInsideRoot(filePath)) return null;
 
