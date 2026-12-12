@@ -120,3 +120,32 @@ test("message collaboration fields and private conversation settings validate wi
   const invalidReaction = new Message({ chat: chat._id, sender: owner, clientId: "review-client-2", body: "A note", reactions: [{ user: owner, emotion: "Like" }] });
   await assert.rejects(invalidReaction.validate(), (error) => Boolean(error.errors["reactions.0.emotion"]));
 });
+
+test("Friendship requestedBy validator supports Mongoose update query context without bypassing participant checks", () => {
+  const Friendship = mongoose.model("Friendship");
+  const validator = Friendship.schema.path("requestedBy").validators.find((entry) => entry.message === "Requester must be a friendship participant.").validator;
+  const userA = new mongoose.Types.ObjectId();
+  const userB = new mongoose.Types.ObjectId();
+  const outsider = new mongoose.Types.ObjectId();
+
+  const upsertQuery = {
+    getQuery: () => ({ userA, userB }),
+    getUpdate: () => ({ $setOnInsert: { userA, userB, requestedBy: userA, status: "pending", requestVersion: 1 } })
+  };
+  assert.equal(validator.call(upsertQuery, userA), true);
+  assert.equal(validator.call(upsertQuery, userB), true);
+  assert.equal(validator.call(upsertQuery, outsider), false);
+
+  const resendQuery = {
+    getQuery: () => ({ _id: new mongoose.Types.ObjectId(), userA, userB, status: { $in: ["declined", "removed"] } }),
+    getUpdate: () => ({ $set: { requestedBy: userB, status: "pending", respondedAt: null }, $inc: { requestVersion: 1 } })
+  };
+  assert.equal(validator.call(resendQuery, userB), true);
+  assert.equal(validator.call(resendQuery, outsider), false);
+
+  const missingParticipantsQuery = {
+    getQuery: () => ({ _id: new mongoose.Types.ObjectId() }),
+    getUpdate: () => ({ $set: { requestedBy: userA } })
+  };
+  assert.equal(validator.call(missingParticipantsQuery, userA), false);
+});

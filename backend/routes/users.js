@@ -166,7 +166,7 @@ router.patch("/me", async (req, res) => {
       update[idField] = nextId;
       update[urlField] = nextId ? imageUrl(nextId) : null;
     }
-    const user = await User.findOneAndUpdate({ _id: req.auth.user._id, deletedAt: null, deactivatedAt: null }, { $set: update }, { new: true, runValidators: true });
+    const user = await User.findOneAndUpdate({ _id: req.auth.user._id, deletedAt: null, deactivatedAt: null }, { $set: update }, { returnDocument: "after", runValidators: true });
     if (!user) return res.status(404).json({ error: { code: "ACCOUNT_UNAVAILABLE", message: "This account is unavailable." } });
     for (const purpose of Object.keys(oldImages)) {
       const idField = purpose + "ImageId";
@@ -180,7 +180,7 @@ router.patch("/me", async (req, res) => {
 router.patch("/me/privacy", async (req, res) => {
   const privacy = privacyValues(req.body || {});
   if (!Object.keys(privacy).length) throw validationError("At least one privacy setting is required.");
-  const user = await User.findByIdAndUpdate(req.auth.user._id, { $set: nestedSet("privacy", privacy) }, { new: true, runValidators: true });
+  const user = await User.findByIdAndUpdate(req.auth.user._id, { $set: nestedSet("privacy", privacy) }, { returnDocument: "after", runValidators: true });
   const io = req.app.get("io");
   io?.to("user:" + user._id).emit("privacy:updated", { userId: user._id, privacy: user.privacy });
   if (privacy.onlineStatus !== undefined || privacy.lastSeen !== undefined) {
@@ -194,14 +194,14 @@ router.patch("/me/privacy", async (req, res) => {
 router.patch("/me/notification-preferences", async (req, res) => {
   const values = preferenceValues(req.body || {});
   if (!Object.keys(values).length) throw validationError("At least one notification preference is required.");
-  const user = await User.findByIdAndUpdate(req.auth.user._id, { $set: nestedSet("notificationPreferences", values) }, { new: true, runValidators: true });
+  const user = await User.findByIdAndUpdate(req.auth.user._id, { $set: nestedSet("notificationPreferences", values) }, { returnDocument: "after", runValidators: true });
   res.json({ data: { notificationPreferences: user.notificationPreferences } });
 });
 
 router.patch("/me/dnd", async (req, res) => {
   const values = dndValues(req.body || {});
   if (!Object.keys(values).length) throw validationError("At least one Do Not Disturb setting is required.");
-  const user = await User.findByIdAndUpdate(req.auth.user._id, { $set: nestedSet("dnd", values) }, { new: true, runValidators: true });
+  const user = await User.findByIdAndUpdate(req.auth.user._id, { $set: nestedSet("dnd", values) }, { returnDocument: "after", runValidators: true });
   res.json({ data: { dnd: user.dnd } });
 });
 
@@ -309,7 +309,7 @@ router.post("/me/blocked/:id", async (req, res) => {
   const friendship = await Friendship.findOneAndUpdate(
     { status: "accepted", $or: [{ userA: req.auth.user._id, userB: id }, { userA: id, userB: req.auth.user._id }] },
     { $set: { status: "removed", respondedAt: new Date() }, $inc: { requestVersion: 1 } },
-    { new: true, runValidators: true }
+    { returnDocument: "after", runValidators: true }
   );
   if (friendship) emitFriendshipUpdated(req.app, friendship, "friendship-removed");
   res.json({ data: { user: safeProfile(target) } });
@@ -372,7 +372,7 @@ router.delete("/me/friends/:id", async (req, res) => {
   const friendship = await Friendship.findOneAndUpdate(
     { status: "accepted", $or: [{ userA: req.auth.user._id, userB: id }, { userA: id, userB: req.auth.user._id }] },
     { $set: { status: "removed", respondedAt: new Date() }, $inc: { requestVersion: 1 } },
-    { new: true, runValidators: true }
+    { returnDocument: "after", runValidators: true }
   );
   if (!friendship) return res.status(404).json({ error: { code: "FRIENDSHIP_NOT_FOUND", message: "You are not currently friends with this person." } });
   emitFriendshipUpdated(req.app, friendship, "friendship-removed");
@@ -395,11 +395,11 @@ router.post("/me/friend-requests", async (req, res) => {
   if (target.privacy?.whoCanSendFriendRequests === "no-one" || (target.privacy?.whoCanSendFriendRequests === "friends-of-friends" && !(await getMutualFriends(req.auth.user, target)).length)) return res.status(403).json({ error: { code: "FRIEND_REQUEST_NOT_ALLOWED", message: "This person is not accepting friend requests from you." } });
   let friendship;
   if (existing) {
-    friendship = await Friendship.findOneAndUpdate({ _id: existing._id, status: { $in: ["declined", "removed"] } }, { $set: { requestedBy: req.auth.user._id, status: "pending", respondedAt: null }, $inc: { requestVersion: 1 } }, { new: true, runValidators: true });
+    friendship = await Friendship.findOneAndUpdate({ _id: existing._id, userA: existing.userA, userB: existing.userB, status: { $in: ["declined", "removed"] } }, { $set: { requestedBy: req.auth.user._id, status: "pending", respondedAt: null }, $inc: { requestVersion: 1 } }, { returnDocument: "after", runValidators: true });
   } else {
     try {
       const friendshipPair = pair(req.auth.user._id, id);
-      friendship = await Friendship.findOneAndUpdate(friendshipPair, { $setOnInsert: { ...friendshipPair, requestedBy: req.auth.user._id, status: "pending", respondedAt: null, requestVersion: 1 } }, { upsert: true, new: true, setDefaultsOnInsert: true, runValidators: true });
+      friendship = await Friendship.findOneAndUpdate(friendshipPair, { $setOnInsert: { ...friendshipPair, requestedBy: req.auth.user._id, status: "pending", respondedAt: null, requestVersion: 1 } }, { upsert: true, returnDocument: "after", setDefaultsOnInsert: true, runValidators: true });
     } catch (error) {
       if (error.code !== 11000) throw error;
       friendship = await friendshipBetween(req.auth.user._id, id);
