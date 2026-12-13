@@ -1,0 +1,27 @@
+services:
+  mongo:
+    image: mongo:7
+    restart: unless-stopped
+    volumes:
+      - mongo-data:/data/db
+    ports:
+      - "27017:27017"
+
+  backend:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      - mongo
+    environment:
+      NODE_ENV: production
+      PORT: 4000
+      MONGODB_URI: mongodb://mongo:27017/FeelTok
+      FRONTEND_ORIGIN: http://localhost:3000
+      JWT_SECRET: change-me-to-a-random-32-plus-character-secret
+      CSRF_SECRET: change-me-to-another-random-32-plus-character-secret
+      TRUST_PROXY: "0"
+    ports:
+      - "4000:4000"
+
+volumes:
+  mongo-data:

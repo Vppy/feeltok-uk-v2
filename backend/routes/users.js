@@ -1,4 +1,5 @@
 const express = require("express");
+const crypto = require("crypto");
 const rateLimit = require("express-rate-limit");
 const User = require("../../models/User");
 const Session = require("../../models/Session");
@@ -8,7 +9,9 @@ const { requireDatabase } = require("../config/db");
 const { authenticate, publicUser, clearSessionCookie } = require("../middleware/auth");
 const { objectId, optionalString, requireString, passwordValue, validationError, enumValue, plainObject, booleanValue, email } = require("../middleware/validation");
 const { createUserExportStream } = require("../services/export");
-const { comparePassword, hashPassword, revokeAllSessions, revokeSession } = require("../services/auth");
+const { comparePassword, hashPassword, hashOpaqueToken, revokeAllSessions, revokeOtherSessions, revokeSession } = require("../services/auth");
+const { appUrl, emailConfigured, sendEmail } = require("../services/email");
+const { disconnectUser } = require("../services/socket-sessions");
 const { recordSecurityEvent } = require("../services/security");
 const { areFriends, friendshipBetween, isBlocked, pair } = require("../services/privacy");
 const { emitFriendshipUpdated, getMutualFriends, getMutualFriendsByTarget } = require("../services/friendships");
@@ -19,6 +22,7 @@ const { isValidIanaTimezone } = require("../../lib/timezone");
 
 const router = express.Router();
 const searchRateLimit = rateLimit({ windowMs: 60 * 1000, limit: 60, standardHeaders: "draft-8", legacyHeaders: false, identifier: "user-search", keyGenerator: (req) => String(req.auth.user._id) });
+const sensitiveRateLimit = rateLimit({ windowMs: 15 * 60 * 1000, limit: 30, standardHeaders: "draft-8", legacyHeaders: false, identifier: "sensitive-account", keyGenerator: (req) => String(req.auth.user._id) });
 const EMOTION_NAMES = ["Love", "Gratitude", "Apology", "Appreciation", "Mindfulness", "Thank You"];
 const EMOTION_KEYS = { love: "Love", gratitude: "Gratitude", apology: "Apology", appreciation: "Appreciation", mindfulness: "Mindfulness", thanks: "Thank You" };
 const PRIVACY_ENUMS = {
@@ -162,7 +166,7 @@ router.patch("/me", async (req, res) => {
       update[idField] = nextId;
       update[urlField] = nextId ? imageUrl(nextId) : null;
     }
-    const user = await User.findOneAndUpdate({ _id: req.auth.user._id, deletedAt: null, deactivatedAt: null }, { $set: update }, { new: true, runValidators: true });
+    const user = await User.findOneAndUpdate({ _id: req.auth.user._id, deletedAt: null, deactivatedAt: null }, { $set: update }, { returnDocument: "after", runValidators: true });
     if (!user) return res.status(404).json({ error: { code: "ACCOUNT_UNAVAILABLE", message: "This account is unavailable." } });
     for (const purpose of Object.keys(oldImages)) {
       const idField = purpose + "ImageId";
@@ -176,7 +180,7 @@ router.patch("/me", async (req, res) => {
 router.patch("/me/privacy", async (req, res) => {
   const privacy = privacyValues(req.body || {});
   if (!Object.keys(privacy).length) throw validationError("At least one privacy setting is required.");
-  const user = await User.findByIdAndUpdate(req.auth.user._id, { $set: nestedSet("privacy", privacy) }, { new: true, runValidators: true });
+  const user = await User.findByIdAndUpdate(req.auth.user._id, { $set: nestedSet("privacy", privacy) }, { returnDocument: "after", runValidators: true });
   const io = req.app.get("io");
   io?.to("user:" + user._id).emit("privacy:updated", { userId: user._id, privacy: user.privacy });
   if (privacy.onlineStatus !== undefined || privacy.lastSeen !== undefined) {
@@ -190,36 +194,53 @@ router.patch("/me/privacy", async (req, res) => {
 router.patch("/me/notification-preferences", async (req, res) => {
   const values = preferenceValues(req.body || {});
   if (!Object.keys(values).length) throw validationError("At least one notification preference is required.");
-  const user = await User.findByIdAndUpdate(req.auth.user._id, { $set: nestedSet("notificationPreferences", values) }, { new: true, runValidators: true });
+  const user = await User.findByIdAndUpdate(req.auth.user._id, { $set: nestedSet("notificationPreferences", values) }, { returnDocument: "after", runValidators: true });
   res.json({ data: { notificationPreferences: user.notificationPreferences } });
 });
 
 router.patch("/me/dnd", async (req, res) => {
   const values = dndValues(req.body || {});
   if (!Object.keys(values).length) throw validationError("At least one Do Not Disturb setting is required.");
-  const user = await User.findByIdAndUpdate(req.auth.user._id, { $set: nestedSet("dnd", values) }, { new: true, runValidators: true });
+  const user = await User.findByIdAndUpdate(req.auth.user._id, { $set: nestedSet("dnd", values) }, { returnDocument: "after", runValidators: true });
   res.json({ data: { dnd: user.dnd } });
 });
 
-router.patch("/me/email", async (req, res) => {
+router.patch("/me/email", sensitiveRateLimit, async (req, res) => {
   const currentPassword = passwordValue(req.body.currentPassword, "Current password");
   const newEmail = email(req.body.email);
   const user = await User.findById(req.auth.user._id).select("+passwordHash");
   if (!(await comparePassword(currentPassword, user.passwordHash))) return res.status(401).json({ error: { code: "PASSWORD_INVALID", message: "The current password is incorrect." } });
   if (newEmail === user.email) return res.status(400).json({ error: { code: "EMAIL_UNCHANGED", message: "Your new email address must be different from your current address." } });
   if (await User.exists({ email: newEmail, _id: { $ne: user._id } })) return res.status(409).json({ error: { code: "EMAIL_IN_USE", message: "An account already uses that email address." } });
-  if (!process.env.SMTP_URL) return res.status(503).json({ error: { code: "EMAIL_SERVICE_UNAVAILABLE", message: "Email verification delivery is not configured." } });
-  return res.status(501).json({ error: { code: "EMAIL_CHANGE_NOT_IMPLEMENTED", message: "Email change delivery is not available yet." } });
+  if (!emailConfigured()) return res.status(503).json({ error: { code: "EMAIL_SERVICE_UNAVAILABLE", message: "Email verification delivery is not configured." } });
+  const token = crypto.randomBytes(32).toString("hex");
+  user.pendingEmail = newEmail;
+  user.emailVerificationTokenHash = hashOpaqueToken(token);
+  user.emailVerificationExpiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
+  await user.save();
+  const link = appUrl("/auth?verify=" + encodeURIComponent(token));
+  try {
+    await sendEmail({
+      to: newEmail,
+      subject: "Confirm your new FeelTok email address",
+      text: "Confirm this address within 24 hours: " + link,
+      html: '<p>Confirm this address within 24 hours.</p><p><a href="' + link + '">Confirm email address</a></p>'
+    });
+  } catch (error) {
+    console.warn(JSON.stringify({ level: "warn", event: "users.email_change_email_failed", code: error.code || error.name || "ERROR" }));
+    return res.status(502).json({ error: { code: "EMAIL_DELIVERY_FAILED", message: "We could not send the verification email. Please try again later." } });
+  }
+  res.status(202).json({ data: { ok: true, pendingEmail: newEmail, message: "Check your new inbox to confirm the change." } });
 });
 
-router.post("/me/password", async (req, res) => {
+router.post("/me/password", sensitiveRateLimit, async (req, res) => {
   const currentPassword = passwordValue(req.body.currentPassword, "Current password");
   const newPassword = passwordValue(req.body.newPassword, "New password");
   const user = await User.findById(req.auth.user._id).select("+passwordHash");
   if (!(await comparePassword(currentPassword, user.passwordHash))) return res.status(401).json({ error: { code: "PASSWORD_INVALID", message: "The current password is incorrect." } });
   user.passwordHash = await hashPassword(newPassword);
   await user.save();
-  await Session.updateMany({ user: user._id, _id: { $ne: req.auth.session._id }, revokedAt: null }, { $set: { revokedAt: new Date(), revokedReason: "password_changed", current: false } });
+  await revokeOtherSessions(user._id, req.auth.session._id, "password_changed", req.app.get("io"));
   await recordSecurityEvent({ user, type: "password_changed", session: req.auth.session, req });
   res.json({ data: { ok: true } });
 });
@@ -255,13 +276,13 @@ router.get("/me/sessions", async (req, res) => {
 router.delete("/me/sessions/:id", async (req, res) => {
   const session = await Session.findOne({ _id: objectId(req.params.id, "Session id"), user: req.auth.user._id, revokedAt: null });
   if (!session) return res.status(404).json({ error: { code: "SESSION_NOT_FOUND", message: "Session not found." } });
-  await revokeSession(session, "revoked_by_user");
+  await revokeSession(session, "revoked_by_user", req.app.get("io"));
   await recordSecurityEvent({ user: req.auth.user, type: "session_revoked", session, req, metadata: { reason: "revoked_by_user" } });
   res.json({ data: { ok: true } });
 });
 
 router.post("/me/sessions/logout-all", async (req, res) => {
-  await revokeAllSessions(req.auth.user._id, "logout_all");
+  await revokeAllSessions(req.auth.user._id, "logout_all", req.app.get("io"));
   await recordSecurityEvent({ user: req.auth.user, type: "logout_all", req });
   clearSessionCookie(res);
   res.json({ data: { ok: true } });
@@ -284,6 +305,13 @@ router.post("/me/blocked/:id", async (req, res) => {
   const target = await User.findOne({ _id: id, deletedAt: null });
   if (!target) return res.status(404).json({ error: { code: "USER_NOT_FOUND", message: "User not found." } });
   await User.findByIdAndUpdate(req.auth.user._id, { $addToSet: { blockedUsers: id } });
+  // Blocking ends an accepted friendship; the friend list hides blocked users.
+  const friendship = await Friendship.findOneAndUpdate(
+    { status: "accepted", $or: [{ userA: req.auth.user._id, userB: id }, { userA: id, userB: req.auth.user._id }] },
+    { $set: { status: "removed", respondedAt: new Date() }, $inc: { requestVersion: 1 } },
+    { returnDocument: "after", runValidators: true }
+  );
+  if (friendship) emitFriendshipUpdated(req.app, friendship, "friendship-removed");
   res.json({ data: { user: safeProfile(target) } });
 });
 
@@ -293,19 +321,19 @@ router.delete("/me/blocked/:id", async (req, res) => {
   res.json({ data: { ok: true } });
 });
 
-router.post("/me/deactivate", async (req, res) => {
+router.post("/me/deactivate", sensitiveRateLimit, async (req, res) => {
   const password = passwordValue(req.body.password);
   const user = await User.findById(req.auth.user._id).select("+passwordHash");
   if (!(await comparePassword(password, user.passwordHash))) return res.status(401).json({ error: { code: "PASSWORD_INVALID", message: "The password is incorrect." } });
   user.deactivatedAt = new Date();
   await user.save();
-  await revokeAllSessions(user._id, "account_deactivated");
+  await revokeAllSessions(user._id, "account_deactivated", req.app.get("io"));
   await recordSecurityEvent({ user, type: "account_deactivated", req });
   clearSessionCookie(res);
   res.json({ data: { ok: true } });
 });
 
-router.delete("/me", async (req, res) => {
+router.delete("/me", sensitiveRateLimit, async (req, res) => {
   const password = passwordValue(req.body.password);
   const user = await User.findById(req.auth.user._id).select("+passwordHash");
   if (!user) return res.status(404).json({ error: { code: "ACCOUNT_UNAVAILABLE", message: "This account is unavailable." } });
@@ -320,6 +348,7 @@ router.delete("/me", async (req, res) => {
       throw error;
     }
 
+    disconnectUser(req.app.get("io"), user._id);
     clearSessionCookie(res);
     res.status(202).json({
       data: {
@@ -334,7 +363,7 @@ router.delete("/me", async (req, res) => {
 router.get("/me/friends", async (req, res) => {
   const search = String(req.query.search || "").trim();
   const friendships = await Friendship.find({ $or: [{ userA: req.auth.user._id }, { userB: req.auth.user._id }], status: "accepted" }).populate("userA userB", "name story avatarUrl coverUrl favoriteEmotion status").lean();
-  const users = friendships.map((friendship) => String(friendship.userA._id) === String(req.auth.user._id) ? friendship.userB : friendship.userA).filter(Boolean).filter((user) => !search || user.name.toLowerCase().includes(search.toLowerCase()));
+  const users = friendships.map((friendship) => String(friendship.userA._id) === String(req.auth.user._id) ? friendship.userB : friendship.userA).filter(Boolean).filter((user) => !isBlocked(req.auth.user, user._id)).filter((user) => !search || user.name.toLowerCase().includes(search.toLowerCase()));
   res.json({ data: { friends: users.map(safeProfile) } });
 });
 
@@ -343,7 +372,7 @@ router.delete("/me/friends/:id", async (req, res) => {
   const friendship = await Friendship.findOneAndUpdate(
     { status: "accepted", $or: [{ userA: req.auth.user._id, userB: id }, { userA: id, userB: req.auth.user._id }] },
     { $set: { status: "removed", respondedAt: new Date() }, $inc: { requestVersion: 1 } },
-    { new: true, runValidators: true }
+    { returnDocument: "after", runValidators: true }
   );
   if (!friendship) return res.status(404).json({ error: { code: "FRIENDSHIP_NOT_FOUND", message: "You are not currently friends with this person." } });
   emitFriendshipUpdated(req.app, friendship, "friendship-removed");
@@ -366,11 +395,11 @@ router.post("/me/friend-requests", async (req, res) => {
   if (target.privacy?.whoCanSendFriendRequests === "no-one" || (target.privacy?.whoCanSendFriendRequests === "friends-of-friends" && !(await getMutualFriends(req.auth.user, target)).length)) return res.status(403).json({ error: { code: "FRIEND_REQUEST_NOT_ALLOWED", message: "This person is not accepting friend requests from you." } });
   let friendship;
   if (existing) {
-    friendship = await Friendship.findOneAndUpdate({ _id: existing._id, status: { $in: ["declined", "removed"] } }, { $set: { requestedBy: req.auth.user._id, status: "pending", respondedAt: null }, $inc: { requestVersion: 1 } }, { new: true, runValidators: true });
+    friendship = await Friendship.findOneAndUpdate({ _id: existing._id, userA: existing.userA, userB: existing.userB, status: { $in: ["declined", "removed"] } }, { $set: { requestedBy: req.auth.user._id, status: "pending", respondedAt: null }, $inc: { requestVersion: 1 } }, { returnDocument: "after", runValidators: true });
   } else {
     try {
       const friendshipPair = pair(req.auth.user._id, id);
-      friendship = await Friendship.findOneAndUpdate(friendshipPair, { $setOnInsert: { ...friendshipPair, requestedBy: req.auth.user._id, status: "pending", respondedAt: null, requestVersion: 1 } }, { upsert: true, new: true, setDefaultsOnInsert: true, runValidators: true });
+      friendship = await Friendship.findOneAndUpdate(friendshipPair, { $setOnInsert: { ...friendshipPair, requestedBy: req.auth.user._id, status: "pending", respondedAt: null, requestVersion: 1 } }, { upsert: true, returnDocument: "after", setDefaultsOnInsert: true, runValidators: true });
     } catch (error) {
       if (error.code !== 11000) throw error;
       friendship = await friendshipBetween(req.auth.user._id, id);
@@ -386,7 +415,7 @@ router.post("/me/friend-requests", async (req, res) => {
 
 router.get("/search", searchRateLimit, async (req, res) => {
   const search = String(req.query.query || "").trim();
-  if (search.length < 2) return res.json({ data: { users: [] } });
+  if (search.length < 3) return res.json({ data: { users: [] } });
   if (search.length > 80) throw validationError("Search is too long.");
   const expression = new RegExp(search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
   const candidates = await User.find({ _id: { $ne: req.auth.user._id, $nin: req.auth.user.blockedUsers || [] }, name: expression, blockedUsers: { $ne: req.auth.user._id }, deletedAt: null, deactivatedAt: null, $or: [{ "privacy.profileVisibility": "everyone" }, { "privacy.profileVisibility": "friends", "privacy.whoCanSendFriendRequests": { $in: ["everyone", "friends-of-friends"] } }] }).select("name story avatarUrl coverUrl favoriteEmotion status privacy blockedUsers createdAt").limit(40).lean();
@@ -430,7 +459,7 @@ router.get("/:id", async (req, res) => {
   const user = await User.findOne({ _id: objectId(req.params.id, "User id"), deletedAt: null });
   if (!user) return res.status(404).json({ error: { code: "USER_NOT_FOUND", message: "User not found." } });
   const visible = String(req.auth.user._id) === String(user._id) || user.privacy?.profileVisibility === "everyone" || (user.privacy?.profileVisibility === "friends" && await areFriends(req.auth.user._id, user._id));
-  if (!visible || isBlocked(req.auth.user, user._id) || isBlocked(user, req.auth.user._id)) return res.status(403).json({ error: { code: "PROFILE_PRIVATE", message: "This profile is not available to you." } });
+  if (!visible || isBlocked(req.auth.user, user._id) || isBlocked(user, req.auth.user._id)) return res.status(404).json({ error: { code: "USER_NOT_FOUND", message: "User not found." } });
   const friendship = String(req.auth.user._id) === String(user._id) ? null : await Friendship.findOne({ $or: [{ userA: req.auth.user._id, userB: user._id }, { userA: user._id, userB: req.auth.user._id }] }).select("status").lean();
   const friendshipStatus = String(req.auth.user._id) === String(user._id) ? "self" : friendship?.status === "accepted" ? "friends" : friendship?.status === "pending" ? "pending" : "not-friends";
   const mutualFriends = await getMutualFriends(req.auth.user, user);

@@ -5,10 +5,24 @@ const Session = require("../models/Session");
 const User = require("../models/User");
 const Chat = require("../models/Chat");
 const Message = require("../models/Message");
-const { filterReadBy, readableReceiptUsers, broadcastPresence, sendPresenceSnapshot, touchLastSeen } = require("./services/chat-privacy");
+const { blockedPairIds, filterReadBy, readableReceiptUsers, broadcastPresence, sendPresenceSnapshot, touchLastSeen } = require("./services/chat-privacy");
 const { sendChatMessage } = require("./services/chat-messages");
 const { markMessagesRead } = require("./services/read-receipts");
+const { sessionRoom, socketSessionValid } = require("./services/socket-sessions");
 const { SocketRateLimiter, validateChatIdPayload, validateMessagePayload, validatePresencePayload, validateReadPayload, validateTypingPayload } = require("./services/socket-security");
+
+const SESSION_RECHECK_MS = 60_000;
+
+function logSocketError(event, socket, error) {
+  if (!error || error.code === "VALIDATION_ERROR") return;
+  console.warn(JSON.stringify({
+    level: "warn",
+    event,
+    socketId: socket?.id || null,
+    userId: socket?.data?.user?._id ? String(socket.data.user._id) : null,
+    code: typeof error.code === "string" ? error.code : error.name || "ERROR"
+  }));
+}
 
 function tokenFromSocket(socket) {
   const cookies = cookie.parse(socket.handshake.headers.cookie || "");
@@ -30,10 +44,6 @@ async function authenticateSocket(socket, next) {
   } catch (error) {
     next(new Error("UNAUTHORIZED"));
   }
-}
-
-function isMember(chat, userId) {
-  return chat?.participants?.some((participant) => String(participant) === String(userId));
 }
 
 function messagePayload(message, readableIds = null) {
@@ -63,6 +73,7 @@ function attachSocket(io, app) {
   io.use(authenticateSocket);
   io.on("connection", (socket) => {
     const user = socket.data.user;
+    let closed = false;
     const rateLimited = (event, callback) => {
       const result = rateLimiter.consume({ socketId: socket.id, userId: String(user._id), event });
       if (result.allowed) return false;
@@ -70,7 +81,24 @@ function attachSocket(io, app) {
       return true;
     };
     socket.join("user:" + user._id);
-    touchLastSeen(user._id).then(() => Promise.all([broadcastPresence(io, user._id), sendPresenceSnapshot(io, user._id)])).catch(() => {});
+    socket.join(sessionRoom(socket.data.session._id));
+    touchLastSeen(user._id).then(() => Promise.all([broadcastPresence(io, user._id), sendPresenceSnapshot(io, user._id)])).catch((error) => logSocketError("socket.presence_connect_failed", socket, error));
+
+    // Re-check the backing session so a stolen socket cannot outlive a
+    // logout-all, password change, deactivation or deletion.
+    const sessionTimer = setInterval(async () => {
+      if (closed) return;
+      try {
+        if (!(await socketSessionValid(socket.data.session?._id, user._id))) {
+          closed = true;
+          socket.disconnect(true);
+        }
+      } catch (error) {
+        logSocketError("socket.session_recheck_failed", socket, error);
+      }
+    }, SESSION_RECHECK_MS);
+    sessionTimer.unref?.();
+
     socket.on("chat:join", async (chatId, callback = () => {}) => {
       callback = typeof callback === "function" ? callback : () => {};
       if (rateLimited("chat:join", callback)) return;
@@ -81,7 +109,10 @@ function attachSocket(io, app) {
         if (!(await privateInteractionAllowed(chat, user))) return callback({ error: "INTERACTION_NOT_ALLOWED" });
         socket.join("chat:" + chat._id);
         callback({ ok: true });
-      } catch (error) { callback({ error: error.code === "VALIDATION_ERROR" ? "INVALID_PAYLOAD" : "CHAT_NOT_FOUND" }); }
+      } catch (error) {
+        logSocketError("socket.chat_join_failed", socket, error);
+        callback({ error: error.code === "VALIDATION_ERROR" ? "INVALID_PAYLOAD" : "CHAT_NOT_FOUND" });
+      }
     });
     socket.on("chat:leave", (chatId, callback = () => {}) => {
       callback = typeof callback === "function" ? callback : () => {};
@@ -90,7 +121,10 @@ function attachSocket(io, app) {
         const input = validateChatIdPayload({ chatId });
         socket.leave("chat:" + input.chatId);
         callback({ ok: true });
-      } catch { callback({ error: "INVALID_PAYLOAD" }); }
+      } catch (error) {
+        logSocketError("socket.chat_leave_failed", socket, error);
+        callback({ error: "INVALID_PAYLOAD" });
+      }
     });
     socket.on("message:send", async (input, callback = () => {}) => {
       callback = typeof callback === "function" ? callback : () => {};
@@ -110,10 +144,10 @@ function attachSocket(io, app) {
             const existing = await Message.findOne({ chat: validated.chatId, sender: user._id, clientId: validated.clientId }).populate("sender", "name avatarUrl");
             if (existing) return callback({ data: messagePayload(existing, await readableReceiptUsers(existingChat?.participants || [])), duplicate: true });
           } catch (recoveryError) {
-            // Keep duplicate-recovery failures private; the client receives the generic failure below.
-            if (recoveryError?.code === "DATABASE_UNAVAILABLE") console.warn(JSON.stringify({ level: "warn", event: "socket.duplicate_recovery_failed", socketId: socket.id, userId: String(user._id), code: recoveryError.code }));
+            logSocketError("socket.duplicate_recovery_failed", socket, recoveryError);
           }
         }
+        logSocketError("socket.message_send_failed", socket, error);
         callback({ error: error.code === "VALIDATION_ERROR" ? "INVALID_PAYLOAD" : "MESSAGE_FAILED" });
       }
     });
@@ -124,11 +158,16 @@ function attachSocket(io, app) {
         const payload = validateTypingPayload(input);
         const chat = await Chat.findOne({ _id: payload.chatId, participants: user._id });
         if (chat && await privateInteractionAllowed(chat, user)) {
-          socket.to("chat:" + chat._id).emit("typing", { chatId: chat._id, userId: user._id, typing: payload.typing });
+          let target = socket.to("chat:" + chat._id);
+          for (const blockedId of await blockedPairIds(user._id, chat.participants)) target = target.except("user:" + blockedId);
+          target.emit("typing", { chatId: chat._id, userId: user._id, typing: payload.typing });
           return callback({ ok: true });
         }
         callback({ error: "CHAT_NOT_FOUND" });
-      } catch (error) { callback({ error: error.code === "VALIDATION_ERROR" ? "INVALID_PAYLOAD" : "CHAT_NOT_FOUND" }); }
+      } catch (error) {
+        logSocketError("socket.typing_failed", socket, error);
+        callback({ error: error.code === "VALIDATION_ERROR" ? "INVALID_PAYLOAD" : "CHAT_NOT_FOUND" });
+      }
     });
     socket.on("presence", async (input = {}, callback = () => {}) => {
       callback = typeof callback === "function" ? callback : () => {};
@@ -139,16 +178,20 @@ function attachSocket(io, app) {
         await broadcastPresence(io, user._id);
         await sendPresenceSnapshot(io, user._id);
         callback({ ok: true });
-      } catch (error) { callback({ error: error.code === "VALIDATION_ERROR" ? "INVALID_PAYLOAD" : "PRESENCE_FAILED" }); }
+      } catch (error) {
+        logSocketError("socket.presence_failed", socket, error);
+        callback({ error: error.code === "VALIDATION_ERROR" ? "INVALID_PAYLOAD" : "PRESENCE_FAILED" });
+      }
     });
     socket.on("disconnect", async () => {
+      closed = true;
+      clearInterval(sessionTimer);
       rateLimiter.clear(socket.id);
       try {
         await touchLastSeen(user._id, { force: true });
         await broadcastPresence(io, user._id);
       } catch (error) {
-        // Disconnect cleanup must not throw into Socket.IO's event loop.
-        if (error?.code === "DATABASE_UNAVAILABLE") console.warn(JSON.stringify({ level: "warn", event: "socket.presence_cleanup_failed", socketId: socket.id, userId: String(user._id), code: error.code }));
+        logSocketError("socket.presence_cleanup_failed", socket, error);
       }
     });
     socket.on("message:read", async (input = {}, callback = () => {}) => {
@@ -161,11 +204,18 @@ function attachSocket(io, app) {
         const chat = await Chat.findOne({ _id: payload.chatId, participants: user._id });
         if (chat && await privateInteractionAllowed(chat, user)) {
           const updatedIds = await markMessagesRead({ chatId: chat._id, userId: user._id, messageIds: payload.messageIds });
-          if (exposeReceipt && updatedIds.length) socket.to("chat:" + chat._id).emit("message:read", { chat: chat._id, userId: user._id, messageIds: updatedIds });
+          if (exposeReceipt && updatedIds.length) {
+            let target = socket.to("chat:" + chat._id);
+            for (const blockedId of await blockedPairIds(user._id, chat.participants)) target = target.except("user:" + blockedId);
+            target.emit("message:read", { chat: chat._id, userId: user._id, messageIds: updatedIds });
+          }
           return callback({ ok: true, messageIds: updatedIds });
         }
         callback({ error: "CHAT_NOT_FOUND" });
-      } catch (error) { callback({ error: error.code === "VALIDATION_ERROR" ? "INVALID_PAYLOAD" : "READ_FAILED" }); }
+      } catch (error) {
+        logSocketError("socket.message_read_failed", socket, error);
+        callback({ error: error.code === "VALIDATION_ERROR" ? "INVALID_PAYLOAD" : "READ_FAILED" });
+      }
     });
   });
 }

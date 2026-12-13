@@ -1,15 +1,17 @@
 const express = require("express");
 const rateLimit = require("express-rate-limit");
+const crypto = require("crypto");
 const mongoose = require("mongoose");
 const User = require("../../models/User");
 const Invite = require("../../models/Invite");
 const { requireDatabase } = require("../config/db");
-const { csrfToken } = require("../middleware/csrf");
+const { csrfToken, setCsrfCookie } = require("../middleware/csrf");
 const { authenticate, publicUser } = require("../middleware/auth");
 const { email, passwordValue, requireString } = require("../middleware/validation");
-const { createSession, findUserWithPassword, hashPassword, comparePassword, hashOpaqueToken, revokeAllSessions, clearSessionCookie } = require("../services/auth");
+const { createSession, findUserWithPassword, hashPassword, verifyPassword, hashOpaqueToken, revokeAllSessions, clearSessionCookie } = require("../services/auth");
+const loginThrottle = require("../services/login-throttle");
 const { recordSecurityEvent } = require("../services/security");
-const { smtpUrl } = require("../config/env");
+const { appUrl, emailConfigured, sendEmail } = require("../services/email");
 
 const router = express.Router();
 const authRateLimit = rateLimit({ windowMs: 15 * 60 * 1000, limit: 30, standardHeaders: "draft-8", legacyHeaders: false });
@@ -155,6 +157,7 @@ router.post("/register", authRateLimit, requireDatabase, async (req, res) => {
   }
 
   const session = await createSession({ user, req, res });
+  setCsrfCookie(res);
 
   await recordSecurityEvent({
     user,
@@ -179,18 +182,25 @@ router.post("/register", authRateLimit, requireDatabase, async (req, res) => {
 router.post("/login", authRateLimit, requireDatabase, async (req, res) => {
   const address = email(req.body.email);
   const password = passwordValue(req.body.password);
+  const throttle = loginThrottle.status(address);
+  if (throttle.locked) {
+    res.set("Retry-After", String(Math.ceil(throttle.retryAfterMs / 1000)));
+    return res.status(429).json({ error: { code: "LOGIN_THROTTLED", message: "Too many failed attempts. Please try again later." } });
+  }
   const user = await findUserWithPassword(address);
-  const valid = user ? await comparePassword(password, user.passwordHash) : false;
+  const valid = await verifyPassword(password, user?.passwordHash);
   if (!valid) {
+    loginThrottle.recordFailure(address);
     if (user) await recordSecurityEvent({ user, type: "login_failed", req, metadata: { method: "password" } });
     return res.status(401).json({ error: { code: "LOGIN_INVALID", message: "Email or password is incorrect." } });
   }
   if (user.deletedAt) return res.status(401).json({ error: { code: "ACCOUNT_DELETED", message: "This account is no longer available." } });
   if (user.deactivatedAt) {
-    user.deactivatedAt = null;
-    await user.save();
+    return res.status(403).json({ error: { code: "ACCOUNT_DEACTIVATED", message: "This account is deactivated. Reactivate it to sign in." } });
   }
+  loginThrottle.clearFailures(address);
   const session = await createSession({ user, req, res });
+  setCsrfCookie(res);
   await recordSecurityEvent({ user, type: "login_success", session: session.session, req, metadata: { method: "password" } });
   res.json({ data: { user: publicUser(user), session: { id: session.session._id, expiresAt: session.session.expiresAt } } });
 });
@@ -198,11 +208,22 @@ router.post("/login", authRateLimit, requireDatabase, async (req, res) => {
 router.post("/reactivate", authRateLimit, requireDatabase, async (req, res) => {
   const address = email(req.body.email);
   const password = passwordValue(req.body.password);
+  const throttle = loginThrottle.status(address);
+  if (throttle.locked) {
+    res.set("Retry-After", String(Math.ceil(throttle.retryAfterMs / 1000)));
+    return res.status(429).json({ error: { code: "LOGIN_THROTTLED", message: "Too many failed attempts. Please try again later." } });
+  }
   const user = await findUserWithPassword(address);
-  if (!user || !(await comparePassword(password, user.passwordHash)) || user.deletedAt) return res.status(401).json({ error: { code: "LOGIN_INVALID", message: "Email or password is incorrect." } });
+  const valid = await verifyPassword(password, user?.passwordHash);
+  if (!user || !valid || user.deletedAt) {
+    loginThrottle.recordFailure(address);
+    return res.status(401).json({ error: { code: "LOGIN_INVALID", message: "Email or password is incorrect." } });
+  }
+  loginThrottle.clearFailures(address);
   user.deactivatedAt = null;
   await user.save();
   const session = await createSession({ user, req, res });
+  setCsrfCookie(res);
   await recordSecurityEvent({ user, type: "account_reactivated", session: session.session, req });
   res.json({ data: { user: publicUser(user) } });
 });
@@ -211,24 +232,71 @@ router.get("/me", requireDatabase, authenticate, (req, res) => res.json({ data: 
 
 router.post("/logout", requireDatabase, authenticate, async (req, res) => {
   const { revokeSession } = require("../services/auth");
-  await revokeSession(req.auth.session, "logout");
+  await revokeSession(req.auth.session, "logout", req.app.get("io"));
   await recordSecurityEvent({ user: req.auth.user, type: "session_revoked", session: req.auth.session, req, metadata: { reason: "logout" } });
   clearSessionCookie(res);
+  setCsrfCookie(res);
   res.json({ data: { ok: true } });
 });
 
 router.post("/logout-all", requireDatabase, authenticate, async (req, res) => {
-  await revokeAllSessions(req.auth.user._id, "logout_all");
+  await revokeAllSessions(req.auth.user._id, "logout_all", req.app.get("io"));
   await recordSecurityEvent({ user: req.auth.user, type: "logout_all", req });
   clearSessionCookie(res);
+  setCsrfCookie(res);
   res.json({ data: { ok: true } });
 });
 
 router.post("/forgot-password", authRateLimit, requireDatabase, async (req, res) => {
   const address = email(req.body.email);
-  if (!smtpUrl) return res.status(503).json({ error: { code: "EMAIL_SERVICE_UNAVAILABLE", message: "Password reset email delivery is not configured." } });
-  void address;
-  return res.status(501).json({ error: { code: "EMAIL_CHANGE_NOT_IMPLEMENTED", message: "Password reset email delivery is not available yet." } });
+  if (!emailConfigured()) return res.status(503).json({ error: { code: "EMAIL_SERVICE_UNAVAILABLE", message: "Password reset email delivery is not configured." } });
+  // Always answer the same way so this endpoint cannot enumerate accounts.
+  const user = await User.findOne({ email: address, deletedAt: null, deactivatedAt: null }).select("+passwordResetTokenHash");
+  if (user) {
+    const token = crypto.randomBytes(32).toString("hex");
+    user.passwordResetTokenHash = hashOpaqueToken(token);
+    user.passwordResetExpiresAt = new Date(Date.now() + 60 * 60 * 1000);
+    await user.save();
+    const link = appUrl("/auth?reset=" + encodeURIComponent(token));
+    try {
+      await sendEmail({
+        to: address,
+        subject: "Reset your FeelTok password",
+        text: "Use this link within one hour to choose a new password: " + link,
+        html: '<p>Use the link below within one hour to choose a new password.</p><p><a href="' + link + '">Reset your password</a></p>'
+      });
+    } catch (error) {
+      console.warn(JSON.stringify({ level: "warn", event: "auth.password_reset_email_failed", code: error.code || error.name || "ERROR" }));
+    }
+  }
+  res.json({ data: { ok: true, message: "If an account uses that address, a reset link has been sent." } });
+});
+
+router.post("/verify-email", authRateLimit, requireDatabase, async (req, res) => {
+  const token = requireString(req.body.token, "Verification token", { min: 10, max: 200 });
+  const user = await User.findOne({
+    emailVerificationTokenHash: hashOpaqueToken(token),
+    emailVerificationExpiresAt: { $gt: new Date() },
+    deletedAt: null
+  }).select("+emailVerificationTokenHash +passwordHash");
+  if (!user) return res.status(400).json({ error: { code: "VERIFICATION_TOKEN_INVALID", message: "That verification link is invalid or expired." } });
+  if (user.pendingEmail) {
+    if (await User.exists({ email: user.pendingEmail, _id: { $ne: user._id } })) {
+      user.pendingEmail = null;
+      user.emailVerificationTokenHash = null;
+      user.emailVerificationExpiresAt = null;
+      await user.save();
+      return res.status(409).json({ error: { code: "EMAIL_IN_USE", message: "An account already uses that email address." } });
+    }
+    user.email = user.pendingEmail;
+    user.pendingEmail = null;
+  }
+  user.emailVerificationTokenHash = null;
+  user.emailVerificationExpiresAt = null;
+  await user.save();
+  clearSessionCookie(res);
+  setCsrfCookie(res);
+  res.json({ data: { ok: true, email: user.email } });
 });
 
 router.post("/reset-password", authRateLimit, requireDatabase, async (req, res) => {
@@ -240,8 +308,10 @@ router.post("/reset-password", authRateLimit, requireDatabase, async (req, res) 
   user.passwordResetTokenHash = null;
   user.passwordResetExpiresAt = null;
   await user.save();
-  await revokeAllSessions(user._id, "password_changed");
+  await revokeAllSessions(user._id, "password_changed", req.app.get("io"));
+  loginThrottle.clearFailures(user.email);
   await recordSecurityEvent({ user, type: "password_changed", req });
+  setCsrfCookie(res);
   res.json({ data: { ok: true } });
 });
 

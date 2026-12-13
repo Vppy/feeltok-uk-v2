@@ -60,6 +60,7 @@ const UserSchema = new mongoose.Schema({
   theme: { type: String, enum: ["whistler", "ink"], default: "whistler" },
   lastLoginAt: { type: Date, default: null },
   lastSeenAt: { type: Date, default: null },
+  pendingEmail: { type: String, trim: true, lowercase: true, maxlength: 254, default: null },
   passwordResetTokenHash: { type: String, default: null, select: false },
   passwordResetExpiresAt: { type: Date, default: null, select: false },
   emailVerificationTokenHash: { type: String, default: null, select: false },

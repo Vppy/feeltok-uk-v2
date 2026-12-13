@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { Check, Copy, Plus, QrCode } from "lucide-react";
-import { apiErrorMessage, createInviteResult, getInviteQrResult, getInvitesResult } from "../lib/api.ts";
+import { apiErrorMessage, createInviteResult, getInviteQrResult, getInvitesResult } from "../lib/api.js";
 
 const h = React.createElement;
 

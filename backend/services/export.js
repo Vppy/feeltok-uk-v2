@@ -8,6 +8,7 @@ const Message = require("../../models/Message");
 const MindfulnessSession = require("../../models/MindfulnessSession");
 const Notification = require("../../models/Notification");
 const SecurityEvent = require("../../models/SecurityEvent");
+const Story = require("../../models/Story");
 const Session = require("../../models/Session");
 const User = require("../../models/User");
 
@@ -154,24 +155,27 @@ async function* messagesForChats(chatIds, cutoff) {
     cutoff
   );
   let iterationError;
+  let closeError;
   try {
     for await (const message of cursor) yield message;
   } catch (error) {
     iterationError = error;
-    throw error;
   } finally {
     try {
       await cursor.close();
     } catch (error) {
-      if (!iterationError) throw error;
+      closeError = error;
     }
   }
+  if (iterationError) throw iterationError;
+  if (closeError) throw closeError;
 }
 
 async function* messagesForUser(userId, cutoff) {
   const chatCursor = cursorFor(Chat, { participants: userId }, "_id", cutoff, { _id: 1 });
   let batch = [];
   let iterationError;
+  let closeError;
   try {
     for await (const chat of chatCursor) {
       batch.push(chat._id);
@@ -183,20 +187,22 @@ async function* messagesForUser(userId, cutoff) {
     if (batch.length) yield* messagesForChats(batch, cutoff);
   } catch (error) {
     iterationError = error;
-    throw error;
   } finally {
     try {
       await chatCursor.close();
     } catch (error) {
-      if (!iterationError) throw error;
+      closeError = error;
     }
   }
+  if (iterationError) throw iterationError;
+  if (closeError) throw closeError;
 }
 
 async function* streamArray(name, cursor, project) {
   yield `,"${name}":[`;
   let first = true;
   let iterationError;
+  let closeError;
   try {
     for await (const document of cursor) {
       const value = project(document);
@@ -205,15 +211,16 @@ async function* streamArray(name, cursor, project) {
     }
   } catch (error) {
     iterationError = error;
-    throw error;
   } finally {
     try {
       if (typeof cursor.close === "function") await cursor.close();
       else if (typeof cursor.return === "function") await cursor.return();
     } catch (error) {
-      if (!iterationError) throw error;
+      closeError = error;
     }
   }
+  if (iterationError) throw iterationError;
+  if (closeError) throw closeError;
   yield "]";
 }
 
@@ -291,6 +298,19 @@ async function* userExportChunks(user) {
     "_id type createdAt",
     cutoff
   ), (event) => ({ id: event._id, type: event.type, createdAt: event.createdAt }));
+
+  yield* streamArray("stories", cursorFor(
+    Story,
+    { $or: [{ author: account._id }, { savedBy: account._id }] },
+    "_id title slug excerpt content category coverImageUrl readTime author status publishedAt createdAt updatedAt savedBy",
+    cutoff
+  ), (story) => ({
+    id: story._id, title: story.title, slug: story.slug, excerpt: story.excerpt,
+    content: story.content, category: story.category, coverImageUrl: story.coverImageUrl,
+    readTime: story.readTime, authorId: story.author, status: story.status,
+    publishedAt: story.publishedAt, saved: (story.savedBy || []).some((entry) => id(entry) === userId),
+    createdAt: story.createdAt, updatedAt: story.updatedAt
+  }));
 
   yield* streamArray("feelings", cursorFor(
     Activity,

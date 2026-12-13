@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowLeft, ArrowRight, Check, X } from "lucide-react";
-import { acknowledgeActivity, apiErrorMessage, getActivitiesResult, getProfileResult } from "../lib/api.ts";
-import { connectFeelSocket } from "../lib/socket.ts";
+import { acknowledgeActivity, apiErrorMessage, getActivitiesResult, getProfileResult } from "../lib/api.js";
+import { connectFeelSocket } from "../lib/socket.js";
 
 const h = React.createElement;
 const emotions = ["Love", "Gratitude", "Apology", "Appreciation", "Mindfulness", "Thank You"];

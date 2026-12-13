@@ -1,5 +1,5 @@
 const jwt = require("jsonwebtoken");
-const { jwtSecret, jwtExpiresIn, isProduction, sessionDays } = require("../config/env");
+const { jwtSecret, jwtExpiresIn, isProduction, sameSite, sessionDays } = require("../config/env");
 const Session = require("../../models/Session");
 const User = require("../../models/User");
 
@@ -29,7 +29,7 @@ function signSession(userId, sessionId) {
 function setSessionCookie(res, token) {
   res.cookie(COOKIE, token, {
     httpOnly: true,
-    sameSite: isProduction ? "strict" : "lax",
+    sameSite,
     secure: isProduction,
     maxAge: sessionDays * 24 * 60 * 60 * 1000,
     path: "/"
@@ -37,7 +37,7 @@ function setSessionCookie(res, token) {
 }
 
 function clearSessionCookie(res) {
-  res.clearCookie(COOKIE, { httpOnly: true, sameSite: isProduction ? "strict" : "lax", secure: isProduction, path: "/" });
+  res.clearCookie(COOKIE, { httpOnly: true, sameSite, secure: isProduction, path: "/" });
 }
 
 async function authenticate(req, res, next) {

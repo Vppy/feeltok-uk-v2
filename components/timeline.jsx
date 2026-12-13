@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Bookmark, BookmarkCheck, Check, Heart, ImagePlus, MoreHorizontal, Plus, RotateCw, Search, Send, Trash2, UserRound, X } from "lucide-react";
-import { acknowledgeActivity, apiErrorMessage, assetUrl, createChat, deleteActivity, getActivitiesResult, getChatsResult, getFriendsResult, getProfileResult, getUserProfileResult, sendFeeling, toggleActivitySaved, updateActivity, uploadAttachment } from "../lib/api.ts";
-import { connectFeelSocket } from "../lib/socket.ts";
+import { acknowledgeActivity, apiErrorMessage, assetUrl, createChat, deleteActivity, getActivitiesResult, getChatsResult, getFriendsResult, getProfileResult, getUserProfileResult, sendFeeling, toggleActivitySaved, updateActivity, uploadAttachment } from "../lib/api.js";
+import { connectFeelSocket } from "../lib/socket.js";
 import Avatar from "./avatar.jsx";
 import FriendDiscovery from "./friend-discovery.jsx";
 
@@ -18,15 +18,18 @@ function SocialTimeline({ toast }) {
   const [items, setItems] = useState([]), [friends, setFriends] = useState([]), [friendsError, setFriendsError] = useState(""), [me, setMe] = useState(""), [error, setError] = useState(""), [loading, setLoading] = useState(true), [cursor, setCursor] = useState(""), [more, setMore] = useState(false);
   const [direction, setDirection] = useState(""), [emotion, setEmotion] = useState(emotions.includes(params.get("emotion")) ? params.get("emotion") : ""), [friend, setFriend] = useState(""), [search, setSearch] = useState(""), [from, setFrom] = useState(""), [to, setTo] = useState(""), [savedOnly, setSavedOnly] = useState(false);
   const [compose, setCompose] = useState(false), [selectedEmotion, setSelectedEmotion] = useState("Love"), [recipient, setRecipient] = useState(""), [audience, setAudience] = useState("individual"), [selectedRecipients, setSelectedRecipients] = useState([]), [friendSearch, setFriendSearch] = useState(""), [message, setMessage] = useState(""), [attachmentFile, setAttachmentFile] = useState(null), [preview, setPreview] = useState(""), [busy, setBusy] = useState(false), [uploading, setUploading] = useState(false), [editing, setEditing] = useState(""), [editText, setEditText] = useState(""), [menuOpen, setMenuOpen] = useState(""), [deleteTarget, setDeleteTarget] = useState(null), [profilePreview, setProfilePreview] = useState(null), [profileLoading, setProfileLoading] = useState(false);
-  const sendInFlight = useRef(false);
+  const sendInFlight = useRef(false); const loadRequest = useRef(0); const sendClientIds = useRef(new Map());
 
   useEffect(() => { if (!attachmentFile) { setPreview(""); return; } const url = URL.createObjectURL(attachmentFile); setPreview(url); return () => URL.revokeObjectURL(url); }, [attachmentFile]);
 
   const load = useCallback(async (append = false) => {
+    const requestId = ++loadRequest.current;
     setLoading(true); setError("");
     const query = { limit: 20, direction, emotion, userId: friend, search, from: from || undefined, to: to || undefined, saved: savedOnly ? "true" : undefined, ...(append && cursor ? { cursor } : {}) };
     Object.keys(query).forEach((key) => query[key] === "" && delete query[key]);
-    const result = await getActivitiesResult(query); setLoading(false);
+    const result = await getActivitiesResult(query);
+    if (requestId !== loadRequest.current) return;
+    setLoading(false);
     if (result.error) { setError(apiErrorMessage(result)); return; }
     const rows = result.data?.items || [];
     setItems((old) => append ? [...old, ...rows.filter((item) => !old.some((existing) => String(existing.id) === String(item.id)))] : rows);
@@ -36,15 +39,19 @@ function SocialTimeline({ toast }) {
   useEffect(() => { loadRef.current = load; }, [load]);
   useEffect(() => { load(false); }, [direction, emotion, friend, search, from, to, savedOnly]);
   useEffect(() => { if (loading || !activityTarget || didScrollToActivity.current || !items.some((item) => String(item.id) === String(activityTarget))) return; didScrollToActivity.current = true; requestAnimationFrame(() => document.getElementById(`timeline-activity-${activityTarget}`)?.scrollIntoView({ behavior: "smooth", block: "center" })); }, [loading, items, activityTarget]);
-  useEffect(() => {
-    getFriendsResult().then((result) => {
-      if (result.error) return setFriendsError(apiErrorMessage(result));
-      const rows = result.data?.friends || [];
-      setFriendsError(""); setFriends(rows); setRecipient((old) => old || rows[0]?._id || "");
-      setSelectedRecipients((old) => old.filter((id) => rows.some((friendItem) => String(friendItem._id) === String(id))));
-    });
-    getProfileResult().then((result) => !result.error && setMe(String(result.data?.user?._id || result.data?.user?.id || "")));
+  const refreshFriends = useCallback(async () => {
+    const result = await getFriendsResult();
+    if (result.error) return setFriendsError(apiErrorMessage(result));
+    const rows = result.data?.friends || [];
+    setFriendsError(""); setFriends(rows);
+    setRecipient((old) => rows.some((friendItem) => String(friendItem._id) === String(old)) ? old : rows[0]?._id || "");
+    setFriend((old) => rows.some((friendItem) => String(friendItem._id) === String(old)) ? old : "");
+    setSelectedRecipients((old) => old.filter((id) => rows.some((friendItem) => String(friendItem._id) === String(id))));
   }, []);
+  useEffect(() => {
+    refreshFriends();
+    getProfileResult().then((result) => !result.error && setMe(String(result.data?.user?._id || result.data?.user?.id || "")));
+  }, [refreshFriends]);
   useEffect(() => {
     const socket = connectFeelSocket();
     if (!socket) return undefined;
@@ -53,9 +60,10 @@ function SocialTimeline({ toast }) {
     const onDeleted = (event) => setItems((old) => old.filter((row) => String(row.id) !== String(event?.id || event?.activityId)));
     const onSaved = (event) => setItems((old) => old.map((row) => String(row.id) === String(event?.id || event?.activityId) ? { ...row, isSaved: Boolean(event.isSaved) } : row));
     const onNotification = (event) => { if (["activity", "acknowledgement", "reaction"].includes(event?.notification?.kind)) loadRef.current?.(false); };
-    socket.on("activity:new", onNew); socket.on("activity:updated", onUpdated); socket.on("activity:deleted", onDeleted); socket.on("activity:saved", onSaved); socket.on("notification:new", onNotification);
-    return () => { socket.off("activity:new", onNew); socket.off("activity:updated", onUpdated); socket.off("activity:deleted", onDeleted); socket.off("activity:saved", onSaved); socket.off("notification:new", onNotification); socket.disconnect(); };
-  }, []);
+    const onFriendship = () => { refreshFriends(); loadRef.current?.(false); };
+    socket.on("activity:new", onNew); socket.on("activity:updated", onUpdated); socket.on("activity:deleted", onDeleted); socket.on("activity:saved", onSaved); socket.on("notification:new", onNotification); socket.on("friendship:updated", onFriendship);
+    return () => { socket.off("activity:new", onNew); socket.off("activity:updated", onUpdated); socket.off("activity:deleted", onDeleted); socket.off("activity:saved", onSaved); socket.off("notification:new", onNotification); socket.off("friendship:updated", onFriendship); socket.disconnect(); };
+  }, [refreshFriends]);
   useEffect(() => {
     if (!menuOpen) return undefined;
     const close = (event) => { if (!event.target.closest?.(".timeline-card-menu")) setMenuOpen(""); };
@@ -101,11 +109,17 @@ function SocialTimeline({ toast }) {
     setBusy(true);
     let attachment;
     if (attachmentFile) { setUploading(true); const upload = await uploadAttachment(attachmentFile, "activity"); setUploading(false); if (upload.error) { setBusy(false); sendInFlight.current = false; return toast?.(apiErrorMessage(upload)); } attachment = { kind: "image", url: upload.data.url }; }
-    const results = await Promise.all(recipientIds.map((recipientId) => sendFeeling({ recipientId, clientId: crypto.randomUUID(), emotion: selectedEmotion, message: message.trim() || (attachment ? "Shared an image." : ""), ...(attachment ? { attachment } : {}) })));
+    const clientKeys = recipientIds.map((recipientId) => `${recipientId}|${selectedEmotion}|${message.trim()}|${attachmentFile ? `${attachmentFile.name}:${attachmentFile.size}:${attachmentFile.lastModified}` : ""}`);
+    const results = await Promise.all(recipientIds.map((recipientId, index) => {
+      const key = clientKeys[index];
+      const clientId = sendClientIds.current.get(key) || crypto.randomUUID();
+      sendClientIds.current.set(key, clientId);
+      return sendFeeling({ recipientId, clientId, emotion: selectedEmotion, message: message.trim() || (attachment ? "Shared an image." : ""), ...(attachment ? { attachment } : {}) });
+    }));
     setBusy(false);
     const failed = results.filter((result) => result.error);
-    if (failed.length) { if (failed.length < results.length) { setAudience("selected"); setSelectedRecipients(recipientIds.filter((_, index) => results[index].error)); } toast?.(failed.length === results.length ? apiErrorMessage(failed[0]) : `Sent to ${results.length - failed.length} friend${results.length - failed.length === 1 ? "" : "s"}; selected the remaining recipients so you can retry safely.`); load(false); sendInFlight.current = false; return; }
-    setMessage(""); setAttachmentFile(null); setCompose(false); setAudience("individual"); setSelectedRecipients([]); setFriendSearch(""); toast?.("Your feeling was shared."); load(false); sendInFlight.current = false;
+    if (failed.length) { results.forEach((result, index) => { if (!result.error) sendClientIds.current.delete(clientKeys[index]); }); if (failed.length < results.length) { setAudience("selected"); setSelectedRecipients(recipientIds.filter((_, index) => results[index].error)); } toast?.(failed.length === results.length ? apiErrorMessage(failed[0]) : `Sent to ${results.length - failed.length} friend${results.length - failed.length === 1 ? "" : "s"}; selected the remaining recipients so you can retry safely.`); load(false); sendInFlight.current = false; return; }
+    clientKeys.forEach((key) => sendClientIds.current.delete(key)); setMessage(""); setAttachmentFile(null); setCompose(false); setAudience("individual"); setSelectedRecipients([]); setFriendSearch(""); toast?.("Your feeling was shared."); load(false); sendInFlight.current = false;
   };
   const ack = async (item) => { if (activityDeleted(item)) return; const result = await acknowledgeActivity(item.id); if (result.error) return toast?.(apiErrorMessage(result)); setItems((old) => old.map((row) => row.id === item.id ? { ...row, acknowledgedAt: result.data.acknowledgedAt } : row)); setMenuOpen(""); };
   const reply = (item) => { if (activityDeleted(item)) return; setRecipient(String(item.sender?.id || "")); setAudience("individual"); setSelectedEmotion(item.emotion); setMessage(""); setAttachmentFile(null); setCompose(true); setMenuOpen(""); };

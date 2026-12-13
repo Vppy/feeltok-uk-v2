@@ -3,7 +3,7 @@ const User = require("../../models/User");
 const { objectId, requireString } = require("../middleware/validation");
 const { createNotificationsBatch } = require("./notifications");
 const { assertOwnedAttachment } = require("./image-storage");
-const { filterReadBy, readableReceiptUsers } = require("./chat-privacy");
+const { blockedPairIds, filterReadBy, hasOnlineSockets, readableReceiptUsers } = require("./chat-privacy");
 
 const EMOTION_KEYS = { love: "Love", gratitude: "Gratitude", apology: "Apology", appreciation: "Appreciation", mindfulness: "Mindfulness", thanks: "Thank You" };
 
@@ -12,7 +12,9 @@ function safeReplyTo(replyTo) {
   return { _id: replyTo._id, sender: replyTo.sender, body: "This message was deleted.", deletedAt: replyTo.deletedAt };
 }
 
-function messagePayload(message, pin = null, readableIds = null) {
+function messagePayload(message, _pin = null, readableIds = null, hiddenSenderIds = new Set()) {
+  const replyTo = safeReplyTo(message.replyTo);
+  const visibleReplyTo = replyTo && hiddenSenderIds.has(String(replyTo.sender?._id || replyTo.sender)) ? null : replyTo;
   return {
     id: message._id,
     chat: message.chat,
@@ -21,7 +23,7 @@ function messagePayload(message, pin = null, readableIds = null) {
     body: message.deletedAt ? "This message was deleted." : message.body,
     emotion: message.deletedAt ? null : message.emotion,
     attachment: message.deletedAt ? null : message.attachment,
-    replyTo: message.deletedAt ? null : safeReplyTo(message.replyTo),
+    replyTo: message.deletedAt ? null : visibleReplyTo,
     forwardedFrom: message.deletedAt ? null : message.forwardedFrom,
     editedAt: message.editedAt,
     deletedAt: message.deletedAt,
@@ -43,81 +45,50 @@ function activeMute(settings, now = new Date()) {
   return !settings.mutedUntil || new Date(settings.mutedUntil) > now;
 }
 
-async function hasOtherSocket(io, room, userId) {
-  if (!io) return false;
-  const sockets = await io.in(room).fetchSockets();
-  return sockets.some((socket) => String(socket.data?.user?._id || socket.data?.user?.id) !== String(userId));
-}
-
-
-async function emitConversationUpdate(io, chat, message) {
+async function emitConversationUpdate(io, chat, message, excludedIds = new Set()) {
   if (!io || !chat?.participants?.length || !message) return;
 
   const readableIds = await readableReceiptUsers(chat.participants);
-  const safeMessage = {
-    ...message,
-    readBy: filterReadBy(message.readBy, readableIds)
-  };
-
   const participantIds = chat.participants.map(
     (userId) => userId?._id || userId
   );
-
-  // Calculate unread counts for all participants in one query
-  const unreadRows = await Message.aggregate([
-    {
-      $match: {
-        chat: chat._id,
-        deletedAt: null
-      }
-    },
-    {
-      $project: {
-        sender: 1,
-        unreadFor: {
-          $setDifference: [
-            participantIds,
-            {
-              $map: {
-                input: { $ifNull: ["$readBy", []] },
-                as: "receipt",
-                in: "$$receipt.user"
-              }
-            }
-          ]
-        }
-      }
-    },
-    { $unwind: "$unreadFor" },
-    {
-      $match: {
-        $expr: { $ne: ["$sender", "$unreadFor"] }
-      }
-    },
-    {
-      $group: {
-        _id: "$unreadFor",
-        count: { $sum: 1 }
-      }
-    }
-  ]);
-
-  const unreadByUser = new Map(
-    unreadRows.map((row) => [String(row._id), row.count])
-  );
-
-  for (const userId of participantIds) {
+  await Promise.all(participantIds.map(async (userId) => {
     const id = String(userId);
-
+    if (excludedIds.has(id)) return;
+    const hiddenIds = chat.group ? await blockedPairIds(userId, participantIds) : new Set();
+    const senderId = String(message.sender?._id || message.sender?.id || message.sender);
+    if (hiddenIds.has(senderId)) return;
+    const safeMessage = {
+      ...message,
+      replyTo: message.replyTo && hiddenIds.has(String(message.replyTo.sender?._id || message.replyTo.sender)) ? null : message.replyTo,
+      readBy: filterReadBy(message.readBy, readableIds)
+    };
+    const unreadQuery = { chat: chat._id, deletedAt: null, sender: { $ne: userId }, "readBy.user": { $ne: userId } };
+    if (hiddenIds.size) unreadQuery.sender.$nin = [...hiddenIds];
+    const unreadCount = await Message.countDocuments(unreadQuery);
     io.to("user:" + id).emit("conversation:updated", {
       chat: chat._id,
       chatId: chat._id,
       message: safeMessage,
       lastMessage: safeMessage,
       lastMessageAt: safeMessage.createdAt,
-      unreadCount: unreadByUser.get(id) || 0
+      unreadCount
     });
-  }
+  }));
+}
+
+async function emitVisibleMessage(io, chat, message, excludedIds = new Set()) {
+  if (!io || !chat?.participants?.length || !message) return;
+  const readableIds = await readableReceiptUsers(chat.participants);
+  const participantIds = chat.participants.map((userId) => userId?._id || userId);
+  await Promise.all(participantIds.map(async (userId) => {
+    const id = String(userId);
+    if (excludedIds.has(id)) return;
+    const hiddenIds = chat.group ? await blockedPairIds(userId, participantIds) : new Set();
+    const senderId = String(message.sender?._id || message.sender?.id || message.sender);
+    if (hiddenIds.has(senderId)) return;
+    io.to("user:" + id).emit("message:new", messagePayload(message, null, readableIds, hiddenIds));
+  }));
 }
 
 async function findExistingMessage(chatId, userId, clientId) {
@@ -166,7 +137,13 @@ async function sendChatMessage({ chat, user, input = {}, io, app }) {
     throw error;
   }
 
-  if (await hasOtherSocket(io, "chat:" + chat._id, user._id)) {
+  const blockedIds = await blockedPairIds(user._id, chat.participants);
+  const recipientIds = chat.participants
+    .map((participant) => String(participant?._id || participant))
+    .filter((id) => id !== String(user._id) && !blockedIds.has(id));
+  // "Delivered" means a recipient has an active connection anywhere, not that
+  // somebody happened to have this conversation open.
+  if (recipientIds.length && (await hasOnlineSockets(io, recipientIds)).size > 0) {
     message.deliveredAt = new Date();
     await message.save();
   }
@@ -175,11 +152,11 @@ async function sendChatMessage({ chat, user, input = {}, io, app }) {
 
   const populated = await populateMessage(Message.findById(message._id));
   const payload = messagePayload(populated, null, readableIds);
-  io?.to("chat:" + chat._id).emit("message:new", payload);
-  await emitConversationUpdate(io, chat, payload);
+  await emitVisibleMessage(io, chat, populated, blockedIds);
+  await emitConversationUpdate(io, chat, payload, blockedIds);
 
   const recipients = await User.find({
-    _id: { $in: chat.participants, $ne: user._id },
+    _id: { $in: recipientIds },
     deletedAt: null
   });
   const notificationRecipients = recipients.filter((recipient) => {

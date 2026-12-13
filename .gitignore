@@ -6,3 +6,4 @@ node_modules/
 backend/uploads/
 coverage/
 npm-debug.log*
+.vscode/

@@ -1,9 +1,9 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Activity, Bell, ImagePlus, MessageCircle, RotateCw, Send, Check, UserPlus, X } from "lucide-react";
-import { acknowledgeActivity, apiErrorMessage, reciprocateActivity, assetUrl, getActivitiesResult, getActivityStatsResult, getChatsResult, getDailyMoodResult, getFriendsResult, getNotificationsResult, getProfileResult, getUnreadCountResult, sendFeeling, setDailyMood, skipDailyMood, updateNotification, uploadAttachment } from "../lib/api.ts";
+import { acknowledgeActivity, apiErrorMessage, reciprocateActivity, assetUrl, getActivitiesResult, getActivityStatsResult, getChatsResult, getDailyMoodResult, getFriendsResult, getNotificationsResult, getProfileResult, getUnreadCountResult, sendFeeling, setDailyMood, skipDailyMood, updateNotification, uploadAttachment } from "../lib/api.js";
 import Avatar from "./avatar.jsx";
 import FriendDiscovery from "./friend-discovery.jsx";
-import { connectFeelSocket } from "../lib/socket.ts";
+import { connectFeelSocket } from "../lib/socket.js";
 
 const h = React.createElement;
 const emotions = ["Love", "Gratitude", "Apology", "Appreciation", "Mindfulness", "Thank You"];
@@ -35,9 +35,9 @@ function Dashboard({ toast }) {
   const [emotion, setEmotion] = useState("Love"); const [recipient, setRecipient] = useState(""); const [message, setMessage] = useState(""); const [quickFile, setQuickFile] = useState(null); const [sending, setSending] = useState(false);
   const [timezone] = useState(browserTimezone);
   const [moodRecord, setMoodRecord] = useState(null); const [moodModalOpen, setMoodModalOpen] = useState(false); const [moodDraft, setMoodDraft] = useState(""); const [moodBusy, setMoodBusy] = useState(false);
-  const loadRef = useRef(null); const loadInFlight = useRef(false); const refreshTimer = useRef(null); const promptedDate = useRef(""); const sendInFlight = useRef(false);
+  const loadRef = useRef(null); const loadInFlight = useRef(false); const refreshPending = useRef(false); const refreshTimer = useRef(null); const promptedDate = useRef(""); const sendInFlight = useRef(false); const sendClientIds = useRef(new Map());
   const load = useCallback(async () => {
-    if (loadInFlight.current) return;
+    if (loadInFlight.current) { refreshPending.current = true; return; }
     loadInFlight.current = true;
     setData((old) => ({ ...old, loading: true, error: "" }));
     try {
@@ -45,7 +45,8 @@ function Dashboard({ toast }) {
       const failure = [profile, stats, sentActivity, receivedActivity, friendList].find((result) => result.error);
       if (failure) { setData((old) => ({ ...old, loading: false, error: apiErrorMessage(failure) })); return; }
       setData({ loading: false, error: "", chatError: chatList.error ? apiErrorMessage(chatList) : "", notificationError: noticeList.error ? apiErrorMessage(noticeList) : unreadResult.error ? apiErrorMessage(unreadResult) : "", profile: profile.data?.user, stats: stats.data, activities: [...new Map([...(sentActivity.data?.items || []), ...(receivedActivity.data?.items || [])].map((item) => [item.id, item])).values()].sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt)), friends: friendList.data?.friends || [], chats: chatList.data?.chats || [], notifications: noticeList.data?.items || [], unread: unreadResult.data?.count || 0 });
-      setRecipient((old) => old || friendList.data?.friends?.[0]?._id || "");
+      const availableFriends = friendList.data?.friends || [];
+      setRecipient((old) => availableFriends.some((friend) => String(friend._id) === String(old)) ? old : availableFriends[0]?._id || "");
       if (!moodResult.error) {
         const record = moodResult.data;
         setMoodRecord(record);
@@ -54,6 +55,11 @@ function Dashboard({ toast }) {
       }
     } finally {
       loadInFlight.current = false;
+      if (refreshPending.current) {
+        refreshPending.current = false;
+        clearTimeout(refreshTimer.current);
+        refreshTimer.current = setTimeout(() => { refreshTimer.current = null; loadRef.current?.(); }, 0);
+      }
     }
   }, [timezone]);
   useEffect(() => { load(); }, [load]);
@@ -85,7 +91,7 @@ function Dashboard({ toast }) {
     clearTimeout(refreshTimer.current);
     refreshTimer.current = setTimeout(() => { refreshTimer.current = null; loadRef.current?.(); }, 160);
   };
-  const send = async (event) => { event.preventDefault(); if (!recipient) return toast?.("Add a friend before sending a feeling."); if ((!message.trim() && !quickFile) || sendInFlight.current) return; sendInFlight.current = true; setSending(true); let attachment; if (quickFile) { const upload = await uploadAttachment(quickFile, "activity"); if (upload.error) { setSending(false); sendInFlight.current = false; return toast?.(apiErrorMessage(upload)); } attachment = { kind: "image", url: upload.data.url }; } const result = await sendFeeling({ recipientId: recipient, clientId: crypto.randomUUID(), emotion, message: message.trim() || "Shared an image.", ...(attachment ? { attachment } : {}) }); setSending(false); sendInFlight.current = false; if (result.error) return toast?.(apiErrorMessage(result)); setMessage(""); setQuickFile(null); toast?.("Your feeling was sent."); scheduleRefresh(); };
+  const send = async (event) => { event.preventDefault(); if (!recipient) return toast?.("Add a friend before sending a feeling."); if ((!message.trim() && !quickFile) || sendInFlight.current) return; sendInFlight.current = true; setSending(true); let attachment; if (quickFile) { const upload = await uploadAttachment(quickFile, "activity"); if (upload.error) { setSending(false); sendInFlight.current = false; return toast?.(apiErrorMessage(upload)); } attachment = { kind: "image", url: upload.data.url }; } const clientKey = `${recipient}|${emotion}|${message.trim()}|${quickFile ? `${quickFile.name}:${quickFile.size}:${quickFile.lastModified}` : ""}`; const clientId = sendClientIds.current.get(clientKey) || crypto.randomUUID(); sendClientIds.current.set(clientKey, clientId); const result = await sendFeeling({ recipientId: recipient, clientId, emotion, message: message.trim() || "Shared an image.", ...(attachment ? { attachment } : {}) }); setSending(false); sendInFlight.current = false; if (result.error) return toast?.(apiErrorMessage(result)); sendClientIds.current.delete(clientKey); setMessage(""); setQuickFile(null); toast?.("Your feeling was sent."); scheduleRefresh(); };
   const acknowledge = async (item) => { const result = await acknowledgeActivity(item.id); if (result.error) return toast?.(apiErrorMessage(result)); setData((old) => ({ ...old, activities: old.activities.map((row) => row.id === item.id ? { ...row, acknowledgedAt: result.data?.acknowledgedAt } : row) })); scheduleRefresh(); };
   const openNotification = async (notice) => { if (!notice.readAt) { const result = await updateNotification(notice.id, "read"); if (result.error) return toast?.(apiErrorMessage(result)); setData((old) => ({ ...old, unread: Math.max(0, old.unread - 1), notifications: old.notifications.map((item) => item.id === notice.id ? { ...item, readAt: new Date().toISOString() } : item) })); } const path = notice.kind === "message" ? `/chat?conversation=${encodeURIComponent(notice.entityId || "")}` : notice.kind === "activity" || notice.kind === "acknowledgement" ? "/timeline" : "/notifications"; history.pushState({}, "", path); dispatchEvent(new PopStateEvent("popstate")); scheduleRefresh(); };
   const reciprocate = async (item) => { const result = await reciprocateActivity(item.id, { emotion: item.emotion, message: "Returning the feeling." }); if (result.error) return toast?.(apiErrorMessage(result)); toast?.("A feeling back, sent."); scheduleRefresh(); };
