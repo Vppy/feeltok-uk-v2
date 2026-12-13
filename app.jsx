@@ -1,20 +1,23 @@
 import { Fragment, jsxDEV } from "react/jsx-dev-runtime";
 import React, { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { Activity, ArrowLeft, ArrowRight, Bell, CalendarDays, Check, CheckCheck, ChevronDown, ChevronRight, Copy, Heart, Home, Image, Lock, Mail, MessageCircle, MoreHorizontal, Plus, Send, Settings, Shield, Smile, Star, Sun, User, Users, Wind, X, Eye, EyeOff, Gift, Link2, HandHeart, RotateCw, Trash2, Download, Sparkles } from "lucide-react";
+import { Activity, ArrowLeft, ArrowRight, BookOpen, Bell, CalendarDays, Check, CheckCheck, ChevronDown, ChevronRight, Copy, Heart, Home, Image, Lock, Mail, MessageCircle, MoreHorizontal, Plus, Send, Settings, Shield, Smile, Star, Sun, User, Users, Wind, X, Eye, EyeOff, Gift, Link2, HandHeart, RotateCw, Trash2, Download, Sparkles } from "lucide-react";
 import { apiRequest, assetUrl, getAuthenticatedUserResult, sendFeeling } from "./lib/api.js";
 import Mindfulness from "./components/mindfulness.jsx";
 import Calendar from "./components/calendar.jsx";
 import Notifications, { NotificationBell } from "./components/notifications.jsx";
 import { AdminDashboard, AdminActivities } from "./components/admin.jsx";
 import SocialTimeline from "./components/timeline.jsx?friend-selector-v3";
+import StoriesPage from "./components/stories.jsx?stories-page-v1";
+
+
 import FeatureChat from "./components/chat-system.jsx";
 import SocialDashboard from "./components/social-dashboard.jsx";
 import ProfilePage from "./components/profile-page.jsx";
 import SettingsPage from "./components/settings-page.jsx";
 import Avatar from "./components/avatar.jsx";
 import InvitePage from "./components/invite-page.jsx";
-const emotions = [{ name: "Love", key: "love", icon: Heart, desc: "Let someone know they matter." }, { name: "Gratitude", key: "gratitude", icon: Sun, desc: "Notice the good, and say it." }, { name: "Apology", key: "apology", icon: Wind, desc: "Make room for a softer start." }, { name: "Appreciation", key: "appreciation", icon: Star, desc: "Celebrate the little things." }, { name: "Mindfulness", key: "mindfulness", icon: Sparkles, desc: "Pause, breathe, be here." }, { name: "Thank You", key: "thanks", icon: HandHeart, desc: "Send a little warmth back." }], nav = [["/dashboard", "Home", Home], ["/timeline", "Timeline", Activity], ["/chat", "Messages", MessageCircle], ["/mindfulness", "Mindfulness", Wind], ["/calendar", "Calendar", CalendarDays], ["/invite", "Invite a friend", Users], ["/profile", "My profile", User]];
+const emotions = [{ name: "Love", key: "love", icon: Heart, desc: "Let someone know they matter." }, { name: "Gratitude", key: "gratitude", icon: Sun, desc: "Notice the good, and say it." }, { name: "Apology", key: "apology", icon: Wind, desc: "Make room for a softer start." }, { name: "Appreciation", key: "appreciation", icon: Star, desc: "Celebrate the little things." }, { name: "Mindfulness", key: "mindfulness", icon: Sparkles, desc: "Pause, breathe, be here." }, { name: "Thank You", key: "thanks", icon: HandHeart, desc: "Send a little warmth back." }], nav = [["/dashboard", "Home", Home], ["/timeline", "Timeline", Activity], ["/stories", "Stories", BookOpen], ["/chat", "Messages", MessageCircle], ["/mindfulness", "Mindfulness", Wind], ["/calendar", "Calendar", CalendarDays], ["/invite", "Invite a friend", Users], ["/profile", "My profile", User]];
 function go(p) {
   history.pushState({}, "", p);
   dispatchEvent(new Event("popstate"));
@@ -619,7 +622,7 @@ function Shell({ path, account, accountLoading, accountError, children }) {
         lineNumber: 7,
         columnNumber: 101
       }, this),
-      /* @__PURE__ */ jsxDEV("nav", { className: "side-nav", children: nav.map(([href, label, I]) => /* @__PURE__ */ jsxDEV("a", { href, className: "side-link " + (path === href ? "active" : ""), onClick: link, children: [
+      /* @__PURE__ */ jsxDEV("nav", { className: "side-nav", children: nav.map(([href, label, I]) => /* @__PURE__ */ jsxDEV("a", { href, className: "side-link " + (path === href || href === "/stories" && path.startsWith("/stories/") ? "active" : ""), onClick: link, children: [
         /* @__PURE__ */ jsxDEV(I, {}, void 0, false, {
           fileName: "<stdin>",
           lineNumber: 7,
@@ -720,7 +723,7 @@ function Shell({ path, account, accountLoading, accountError, children }) {
       lineNumber: 7,
       columnNumber: 853
     }, this),
-    /* @__PURE__ */ jsxDEV("nav", { className: "mobile-bar glass", children: nav.map(([href, label, I]) => /* @__PURE__ */ jsxDEV("a", { href, className: path === href ? "active" : "", onClick: link, children: [
+    /* @__PURE__ */ jsxDEV("nav", { className: "mobile-bar glass", children: nav.map(([href, label, I]) => /* @__PURE__ */ jsxDEV("a", { href, className: path === href || href === "/stories" && path.startsWith("/stories/") ? "active" : "", onClick: link, children: [
       /* @__PURE__ */ jsxDEV(I, {}, void 0, false, {
         fileName: "<stdin>",
         lineNumber: 7,
@@ -1276,7 +1279,7 @@ function App() {
     fileName: "<stdin>",
     lineNumber: 15,
     columnNumber: 789
-  }, this) : path === "/chat" ? /* @__PURE__ */ jsxDEV(FeatureChat, { toast }, void 0, false, {
+  }, this) : path.startsWith("/stories/") || path === "/stories" ? React.createElement(StoriesPage, { toast, user: account }) : path === "/chat" ? /* @__PURE__ */ jsxDEV(FeatureChat, { toast }, void 0, false, {
     fileName: "<stdin>",
     lineNumber: 15,
     columnNumber: 836

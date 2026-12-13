@@ -3,6 +3,9 @@ const sharp = require("sharp");
 const User = require("../../models/User");
 const Activity = require("../../models/Activity");
 const Message = require("../../models/Message");
+const Story = require("../../models/Story");
+
+
 
 const BUCKET_NAME = "profileImages";
 const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
@@ -195,7 +198,7 @@ async function storeUserImage({ userId, purpose, file }) {
 }
 
 async function storeAttachmentImage({ userId, purpose, file }) {
-  if (!["activity", "message"].includes(purpose)) throw imageError("IMAGE_PURPOSE_INVALID", "Image purpose is invalid.");
+  if (!["activity", "message", "story"].includes(purpose)) throw imageError("IMAGE_PURPOSE_INVALID", "Image purpose is invalid.");
   const processed = await processImageBuffer(file.buffer, file.mimetype);
 
   await assertUserStorageQuota(userId, processed.buffer.length);
@@ -231,7 +234,8 @@ async function cleanupDeletedUserImages(userId, { beforeDelete } = {}) {
         ]
       }),
       Activity.exists({ "attachment.url": { $in: [profileUrl, attachmentUrl] } }),
-      Message.exists({ "attachment.url": { $in: [profileUrl, attachmentUrl] } })
+      Message.exists({ "attachment.url": { $in: [profileUrl, attachmentUrl] } }),
+      Story.exists({ coverImageUrl: attachmentUrl })
     ]);
 
     if (referenced.some(Boolean)) {

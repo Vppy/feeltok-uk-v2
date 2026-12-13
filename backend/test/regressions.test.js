@@ -6,6 +6,7 @@ const Chat = require("../../models/Chat");
 const Message = require("../../models/Message");
 const Activity = require("../../models/Activity");
 const Notification = require("../../models/Notification");
+const Story = require("../../models/Story");
 const DailyMood = require("../../models/DailyMood");
 const Friendship = require("../../models/Friendship");
 const Invite = require("../../models/Invite");
@@ -43,6 +44,22 @@ test("user export streams complete personal collections without private related-
     }]],
     [MindfulnessSession, [{ user: userId, activity: "Breathing", minutes: 5, completedAt: createdAt, createdAt }]],
     [Notification, [{ user: userId, actor: otherId, kind: "message", title: "New message", body: "A private notification body", metadata: { privateValue: "omit" }, createdAt }]],
+    [Story, [{
+      _id: new mongoose.Types.ObjectId(),
+      title: "A saved story",
+      slug: "a-saved-story",
+      excerpt: "A short story",
+      content: "A thoughtful story for the export.",
+      category: "Gratitude",
+      coverImageUrl: "",
+      readTime: 1,
+      author: otherId,
+      status: "published",
+      publishedAt: createdAt,
+      savedBy: [userId, otherId],
+      createdAt,
+      updatedAt: createdAt
+    }]],
     [SecurityEvent, [{ user: userId, type: "login_success", ipAddress: "192.0.2.1", userAgent: "private agent", metadata: { privateValue: "omit" }, createdAt }]],
     [Session, [{ user: userId, browser: "Browser", operatingSystem: "OS", ipAddress: "192.0.2.1", userAgent: "private agent", tokenHash: "SESSION_SECRET", createdAt }]]
   ]);
@@ -87,6 +104,9 @@ test("user export streams complete personal collections without private related-
     assert.equal(exported.mindfulnessSessions[0].minutes, 5);
     assert.equal(exported.invites[0].used, true);
     assert.equal(exported.feelings[0].direction, "sent");
+    assert.equal(exported.stories[0].title, "A saved story");
+    assert.equal(exported.stories[0].saved, true);
+    assert.equal("savedBy" in exported.stories[0], false);
     assert.equal(exported.messages[0].readByYouAt, createdAt.toISOString());
     assert.equal(exported.messages[0].reactions[0].byYou, false);
     assert.equal(exported.sessions[0].ipAddress, undefined);
