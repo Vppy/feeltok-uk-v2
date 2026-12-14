@@ -10,7 +10,7 @@ import {
   Users,
   Wind,
 } from "lucide-react";
-import { getAdminActivities, getAdminOverview, getUser } from "../lib/api.js";
+import { getAdminActivities, getAdminOverview, getAdminUsers, getUser } from "../lib/api.js";
 import { ActivityChart, EmotionChart, InviteFunnel, TopEmotions } from "./charts/Charts.jsx";
 
 const e = React.createElement;
@@ -30,7 +30,7 @@ function Guard() {
     getUser()
       .then((u) => {
         if (live) {
-          setAllow((u?.roles || []).includes("superadmin"));
+          setAllow((u?.roles || []).some((role) => String(role).toLowerCase() === "superadmin"));
           setLoad(false);
         }
       })
@@ -93,7 +93,19 @@ function AdminShell({ active, children }) {
         "Activities"
       ),
       e("div", { className: "admin-label" }, "Manage"),
-      e("span", { className: "admin-nav disabled" }, e(Users, { size: 17 }), "Users ", e("small", null, "Soon")),
+      e(
+        "a",
+        {
+          className: "admin-nav " + (active === "Users" ? "active" : ""),
+          href: "/admin/users",
+          onClick: (ev) => {
+            ev.preventDefault();
+            go("/admin/users");
+          },
+        },
+        e(Users, { size: 17 }),
+        "Users"
+      ),
       e(
         "div",
         { className: "admin-side-bottom" },
@@ -313,9 +325,14 @@ function AdminActivities() {
   const exportCsv = () => {
     const header = "Sender,Recipient,Emotion,Message,Date\n";
     const body = items
-      .map((r) =>
-        [r.sender, r.recipient, r.emotion, `"${String(r.message || "").replace(/"/g, '""')}"`, r.date].join(",")
-      )
+      .map((r) => {
+        const csvCell = (value) => {
+          let text = String(value ?? "");
+          if (/^[=+\-@]/.test(text)) text = "'" + text;
+          return `"${text.replace(/"/g, '""')}"`;
+        };
+        return [r.sender, r.recipient, r.emotion, r.message, r.date].map(csvCell).join(",");
+      })
       .join("\n");
     const blob = new Blob([header + body], { type: "text/csv;charset=utf-8" });
     const url = URL.createObjectURL(blob);
@@ -477,4 +494,132 @@ function AdminActivities() {
   );
 }
 
-export { AdminActivities, AdminDashboard };
+function AdminUsers() {
+  const { allow, load } = Guard();
+  const [search, setSearch] = useState("");
+  const [page, setPage] = useState(1);
+  const [items, setItems] = useState([]);
+  const [total, setTotal] = useState(0);
+  const [loading, setLoading] = useState(false);
+  const [err, setErr] = useState("");
+  const limit = 12;
+
+  useEffect(() => {
+    if (!allow) return;
+    let live = true;
+    setLoading(true);
+    setErr("");
+    getAdminUsers({ search, page, limit }).then((res) => {
+      if (!live) return;
+      setLoading(false);
+      if (res.error) {
+        setErr(res.error.message || "Could not load users.");
+      } else {
+        setItems(res.data?.items || []);
+        setTotal(res.data?.total || 0);
+      }
+    });
+    return () => {
+      live = false;
+    };
+  }, [allow, search, page]);
+
+  if (!allow) return e(Denied, { load });
+
+  const totalPages = Math.max(1, Math.ceil(total / limit));
+  const formatDate = (value) => value && !Number.isNaN(new Date(value).getTime())
+    ? new Date(value).toLocaleDateString()
+    : "—";
+
+  return e(
+    AdminShell,
+    { active: "Users" },
+    e(
+      "div",
+      { className: "admin-page-head" },
+      e(
+        "div",
+        null,
+        e("span", { className: "eyebrow" }, "Account directory"),
+        e("h1", { className: "serif" }, "Users")
+      ),
+      e("span", { className: "muted" }, `${total} accounts`)
+    ),
+    e(
+      "div",
+      { className: "activity-filters" },
+      e("input", {
+        className: "input",
+        type: "search",
+        placeholder: "Search by name or email...",
+        "aria-label": "Search users by name or email",
+        value: search,
+        onChange: (ev) => {
+          setSearch(ev.target.value);
+          setPage(1);
+        },
+      })
+    ),
+    err && e("div", { className: "empty-card neu-raised", style: { marginBottom: 12 } }, e("b", null, err)),
+    e(
+      "div",
+      { className: "admin-table-wrap neu-raised" },
+      e(
+        "table",
+        { className: "admin-table" },
+        e(
+          "thead",
+          null,
+          e("tr", null, e("th", null, "NAME"), e("th", null, "EMAIL"), e("th", null, "ROLES"), e("th", null, "JOINED"), e("th", null, "LAST LOGIN"))
+        ),
+        e(
+          "tbody",
+          null,
+          loading
+            ? Array.from({ length: 4 }, (_, i) =>
+                e("tr", { key: i }, e("td", { colSpan: 5 }, e("span", { className: "admin-skeleton-row" })))
+              )
+            : items.length === 0
+            ? e("tr", null, e("td", { colSpan: 5, className: "admin-empty" }, "No matching users found."))
+            : items.map((user, index) =>
+                e(
+                  "tr",
+                  { key: String(user._id || user.id || user.email || index) },
+                  e("td", null, user.name || "Unnamed user"),
+                  e("td", null, user.email || "—"),
+                  e("td", null, Array.isArray(user.roles) && user.roles.length ? user.roles.join(", ") : "Member"),
+                  e("td", null, formatDate(user.createdAt)),
+                  e("td", null, formatDate(user.lastLoginAt))
+                )
+              )
+        )
+      ),
+      e(
+        "div",
+        { className: "mobile-admin-cards" },
+        loading
+          ? e("p", { className: "muted" }, "Loading users...")
+          : items.map((user, index) =>
+              e(
+                "article",
+                { className: "admin-mobile-row", key: String(user._id || user.id || user.email || index) },
+                e("strong", null, user.name || "Unnamed user"),
+                e("span", null, user.email || "—"),
+                e("small", null, Array.isArray(user.roles) && user.roles.length ? user.roles.join(", ") : "Member"),
+                e("small", null, `Joined ${formatDate(user.createdAt)}`)
+              )
+            )
+      ),
+      !loading && items.length === 0 && e("p", { className: "mobile-admin-cards admin-empty" }, "No matching users found."),
+      e(
+        "div",
+        { className: "pagination" },
+        e("span", null, `Page ${page} of ${totalPages} (${total} total)`),
+        e("button", { type: "button", className: "btn btn-soft", disabled: page <= 1, onClick: () => setPage(page - 1) }, "Previous"),
+        e("button", { type: "button", className: "btn btn-soft", disabled: page >= totalPages, onClick: () => setPage(page + 1) }, "Next")
+      )
+    )
+  );
+}
+
+export { AdminActivities, AdminDashboard, AdminUsers };

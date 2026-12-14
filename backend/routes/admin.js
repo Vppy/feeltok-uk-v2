@@ -9,7 +9,7 @@ const router = express.Router();
 const EMOTIONS = ["Love", "Gratitude", "Apology", "Appreciation", "Mindfulness", "Thank You"];
 
 function requireSuperAdmin(req, res, next) {
-  const roles = req.auth?.user?.roles || [];
+  const roles = (req.auth?.user?.roles || []).map((role) => String(role).toLowerCase());
   if (!roles.includes("superadmin")) {
     return res.status(403).json({
       error: { code: "FORBIDDEN", message: "Superadmin access is required." },

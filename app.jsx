@@ -6,7 +6,7 @@ import { apiRequest, assetUrl, getAuthenticatedUserResult, sendFeeling } from ".
 import Mindfulness from "./components/mindfulness.jsx";
 import Calendar from "./components/calendar.jsx";
 import Notifications, { NotificationBell } from "./components/notifications.jsx";
-import { AdminDashboard, AdminActivities } from "./components/admin.jsx";
+import { AdminDashboard, AdminActivities, AdminUsers } from "./components/admin.jsx";
 import SocialTimeline from "./components/timeline.jsx?friend-selector-v3";
 import StoriesPage from "./components/stories.jsx?stories-page-v1";
 
@@ -1262,14 +1262,18 @@ function App() {
     lineNumber: 15,
     columnNumber: 482
   }, this);
-  if (path === "/admin" || path === "/admin/activities") return path === "/admin" ? /* @__PURE__ */ jsxDEV(AdminDashboard, {}, void 0, false, {
+  if (path === "/admin" || path === "/admin/activities" || path === "/admin/users") return path === "/admin" ? /* @__PURE__ */ jsxDEV(AdminDashboard, {}, void 0, false, {
     fileName: "<stdin>",
     lineNumber: 15,
     columnNumber: 668
-  }, this) : /* @__PURE__ */ jsxDEV(AdminActivities, {}, void 0, false, {
+  }, this) : path === "/admin/activities" ? /* @__PURE__ */ jsxDEV(AdminActivities, {}, void 0, false, {
     fileName: "<stdin>",
     lineNumber: 15,
     columnNumber: 686
+  }, this) : /* @__PURE__ */ jsxDEV(AdminUsers, {}, void 0, false, {
+    fileName: "<stdin>",
+    lineNumber: 15,
+    columnNumber: 700
   }, this);
   let content = path === "/dashboard" ? /* @__PURE__ */ jsxDEV(SocialDashboard, { toast }, void 0, false, {
     fileName: "<stdin>",
